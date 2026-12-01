@@ -149,6 +149,15 @@ coordinates still require density and gravity for Boussinesq hydrostatic
 conversion. Use `--mollifier-scale` instead of `--heat-time` to select the
 matched mollifier. Keep the same angular kernel parameter and atmosphere
 on all shells. The CLI will not overwrite an existing output.
+For the matched mollifier, the shell workflow requires the G support diameter
+`2*min(4*mollifier_scale, pi)` to be at least four times the larger of the
+latitude spacing and equatorial longitude spacing, and warns below ten.
+These are sampling heuristics, not accuracy guarantees; the narrower H filter
+and derivatives need separate convergence checks. To override the floor, pass
+`--allow-underresolved-support` (or `allow_underresolved_support=True` to
+`shell_dataset`); the warning and kernel-mass tolerance still apply. The
+override is recorded in shell metadata. This policy applies to the regular
+latitude/longitude workflow, not the lower-level arbitrary-grid APIs.
 For a regular global longitude grid, `--cache-longitude-moments` reuses
 the converged fiber moments across longitude rotations within each origin
 latitude. The grid is checked before caching; no interpolation of the

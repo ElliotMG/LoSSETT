@@ -51,6 +51,7 @@ def shell_dataset(
     ds, *, time_index, level_index, level_dim, coordinate_type, coordinate_unit,
     radius, heat_time=None, mollifier_scale=None, atmosphere="deep",
     quadrature_tolerance=0.01, cache_longitude_moments=False, compact_support=False, pair_backend="numpy",
+    allow_underresolved_support=False,
 ):
     """Calculate and package one shell; velocities are east/north/radial in m/s."""
     valid_units = {"height": {"m": 1.0}, "pressure": {"Pa": 1.0, "hPa": 100.0}}
@@ -84,6 +85,24 @@ def shell_dataset(
     latitude = np.deg2rad(lat)
     longitude = np.deg2rad(lon)
     weights = _solid_angles(latitude, longitude)
+    if mollifier_scale is not None:
+        if not np.isfinite(mollifier_scale) or not 0 < mollifier_scale < np.pi / 2:
+            raise ValueError("angular_scale must be between 0 and pi/2")
+        spacing = max(abs(latitude[-1] - latitude[0]) / (len(latitude) - 1), 2 * np.pi / len(longitude))
+        diameter = 2 * min(4 * mollifier_scale, np.pi) / spacing
+        below_floor = diameter < 4 and not np.isclose(diameter, 4, rtol=0, atol=1e-12)
+        below_warning = diameter < 10 and not np.isclose(diameter, 10, rtol=0, atol=1e-12)
+        if below_floor and not allow_underresolved_support:
+            raise ValueError(
+                f"G support diameter is {diameter:.3g} grid spacings; at least 4 are required. "
+                "Set allow_underresolved_support=True or --allow-underresolved-support to override."
+            )
+        if below_warning:
+            warnings.warn(
+                f"G support diameter is {diameter:.3g} grid spacings; fewer than 10 may be inaccurate. "
+                "The kernel-mass check still applies.",
+                UserWarning, stacklevel=2,
+            )
     values = [selected[name].transpose("latitude", "longitude").values for name in ("u", "v", "w")]
     directions, velocity, grad, gradw = latlon_shell_fields(latitude, longitude, *values, radius=radius)
     result = group_increment_grid(
@@ -112,6 +131,7 @@ def shell_dataset(
             "kernel_parameter": float(kernel_parameter),
             "pair_backend": pair_backend,
             "quadrature_tolerance": float(quadrature_tolerance),
+            "allow_underresolved_support": bool(allow_underresolved_support),
             "time_value": str(selected.time.values),
         },
     )
@@ -244,6 +264,8 @@ def main(argv=None):
     kernel.add_argument("--mollifier-scale", type=float)
     shell.add_argument("--atmosphere", choices=("deep", "shallow"), default="deep")
     shell.add_argument("--quadrature-tolerance", type=float, default=0.01)
+    shell.add_argument("--allow-underresolved-support", action="store_true",
+                       help="override the four-grid-spacing G-support diameter floor")
     shell.add_argument("--cache-longitude-moments", action="store_true",
                        help="reuse fiber moments across regular global longitude rotations")
     shell.add_argument("--compact-support", action="store_true",
@@ -290,6 +312,7 @@ def main(argv=None):
                 cache_longitude_moments=args.cache_longitude_moments,
                 compact_support=args.compact_support,
                 pair_backend=args.pair_backend,
+                allow_underresolved_support=args.allow_underresolved_support,
             )
             out.attrs["velocity_source"] = str(Path(args.velocity_file).resolve())
             if hydrostatic_metadata is not None:

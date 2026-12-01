@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -7,6 +8,93 @@ import xarray as xr
 
 from lossett.calc.compute_group_increments import main, shell_dataset, vertical_dataset
 from lossett.calc.group_increments import hydrostatic_radius, reconstruct_group_vertical
+
+
+@pytest.mark.parametrize(
+    ("diameter", "override", "outcome"),
+    [(3.9, False, "error"), (3.9, True, "warning"), (4., False, "warning"),
+     (9.9, False, "warning"), (10., False, "ok")],
+)
+def test_shell_mollifier_support_policy(monkeypatch, diameter, override, outcome):
+    lat, lon = np.linspace(-90., 90., 13), np.arange(24) * 15.
+    dims = ("time", "height", "latitude", "longitude")
+    ds = xr.Dataset(
+        {name: (dims, np.zeros((1, 1, len(lat), len(lon)))) for name in ("u", "v", "w")},
+        coords={"time": [0], "height": [0.], "latitude": lat, "longitude": lon},
+    )
+    calls = []
+
+    def fake_increment_grid(directions, *_args, **_kwargs):
+        calls.append(True)
+        shape = directions.shape[:-1]
+        return {name: np.zeros(shape + ((3,) if name == "mixed_moment" else ()))
+                for name in ("horizontal", "structure", "vertical_flux", "mixed_moment", "kernel_mass")}
+
+    monkeypatch.setattr("lossett.calc.compute_group_increments.group_increment_grid", fake_increment_grid)
+    kwargs = dict(
+        time_index=0, level_index=0, level_dim="height", coordinate_type="height",
+        coordinate_unit="m", radius=1., mollifier_scale=diameter * (2 * np.pi / 24) / 8,
+        allow_underresolved_support=override,
+    )
+    if outcome == "error":
+        with pytest.raises(ValueError, match="G support diameter"):
+            shell_dataset(ds, **kwargs)
+        assert not calls
+    elif outcome == "warning":
+        with pytest.warns(UserWarning, match="G support diameter"):
+            shell_dataset(ds, **kwargs)
+        assert calls
+    else:
+        with warnings.catch_warnings(record=True) as captured:
+            warnings.simplefilter("always")
+            shell_dataset(ds, **kwargs)
+        assert not captured
+        assert calls
+
+
+def test_shell_cli_support_override(tmp_path, monkeypatch):
+    lat, lon = np.linspace(-90., 90., 13), np.arange(24) * 15.
+    dims = ("time", "height", "latitude", "longitude")
+    ds = xr.Dataset(
+        {name: (dims, np.zeros((1, 1, len(lat), len(lon)))) for name in ("u", "v", "w")},
+        coords={"time": [0], "height": [0.], "latitude": lat, "longitude": lon},
+    )
+    source, output = tmp_path / "input.nc", tmp_path / "shell.zarr"
+    ds.to_netcdf(source)
+
+    def fake_increment_grid(directions, *_args, **_kwargs):
+        shape = directions.shape[:-1]
+        return {name: np.zeros(shape + ((3,) if name == "mixed_moment" else ()))
+                for name in ("horizontal", "structure", "vertical_flux", "mixed_moment", "kernel_mass")}
+
+    monkeypatch.setattr("lossett.calc.compute_group_increments.group_increment_grid", fake_increment_grid)
+    args = [
+        "shell", "--velocity-file", str(source), "--output", str(output), "--time-index", "0",
+        "--level-index", "0", "--level-dim", "height", "--coordinate-type", "height",
+        "--coordinate-unit", "m", "--radius", "1", "--mollifier-scale", "0.05",
+    ]
+    with pytest.raises(ValueError, match="G support diameter"):
+        main(args)
+    assert not output.exists()
+    with pytest.warns(UserWarning, match="G support diameter"):
+        main([*args, "--allow-underresolved-support"])
+    with xr.open_zarr(output) as result:
+        assert result.attrs["allow_underresolved_support"]
+
+
+def test_support_override_keeps_kernel_mass_check():
+    lat, lon = np.linspace(-90., 90., 5), np.arange(8) * 45.
+    dims = ("time", "height", "latitude", "longitude")
+    ds = xr.Dataset(
+        {name: (dims, np.zeros((1, 1, len(lat), len(lon)))) for name in ("u", "v", "w")},
+        coords={"time": [0], "height": [0.], "latitude": lat, "longitude": lon},
+    )
+    with pytest.warns(UserWarning, match="G support diameter"):
+        with pytest.raises(ValueError, match="kernel mass"):
+            shell_dataset(
+                ds, time_index=0, level_index=0, level_dim="height", coordinate_type="height",
+                coordinate_unit="m", radius=1., mollifier_scale=0.3, allow_underresolved_support=True,
+            )
 
 
 def test_shell_and_vertical_zarr_workflow(tmp_path):
