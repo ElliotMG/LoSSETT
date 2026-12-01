@@ -6,7 +6,17 @@ from lossett.filtering.group_kernels import _heat_weight
 
 
 def test_group_increment_nonlinear_tendency_matches_filtered_expansion():
-    """Verify the local X identity using explicit fiber rotations and group filters."""
+    r"""Compare explicit rotation-fiber integration with the filtered expansion.
+
+    For isometric pullbacks and normalized weights,
+    \[
+    -\tfrac12\langle\delta_R u\cdot\delta_R n\rangle_R
+    =\tfrac12\big[(\mathcal F u)\cdot n+u\cdot\mathcal F n
+    -\mathcal F(u\cdot n)-u\cdot n\big].
+    \]
+    The discrete expansion uses the computed kernel mass in the final term.
+    The manufactured n is independent of u; no momentum equation is tested.
+    """
     nodes, gauss_weights = leggauss(24)
     longitude = 2 * np.pi * np.arange(48) / 48
     z, phi = np.meshgrid(nodes, longitude, indexing="ij")

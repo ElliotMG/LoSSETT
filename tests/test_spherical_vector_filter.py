@@ -134,6 +134,8 @@ AXIS = unit_vector([0.4, -0.2, 1])
 @pytest.mark.parametrize("degree", [1, 2, 3, 5])
 @pytest.mark.parametrize("rotated", [False, True])
 def test_filter_harmonic_gradient_modes(degree, rotated):
+    r"""For minimum-transport filtering, check \(\mathcal F_v V_\ell=\lambda_\ell^vV_\ell\),
+    where \(V_\ell\) is either \(\nabla_SY_\ell\) or \(J\nabla_SY_\ell\)."""
     modes = [(degree, AXIS, float(not rotated), float(rotated))]
     actual = filter_field(ORIGINS, modes)
     expected = vector_multiplier(degree) * field_value(ORIGINS, modes)
@@ -147,6 +149,8 @@ def test_filter_harmonic_gradient_modes(degree, rotated):
     reason="The parallel-transport scalar-kernel filter has different scalar and vector harmonic multipliers",
 )
 def test_filter_commutes_with_scalar_gradient(degree):
+    r"""Expected failure: the minimum-transport filter need not satisfy
+    \(\mathcal F_v\nabla_S f=\nabla_S\mathcal F_s f\)."""
     modes = [(degree, AXIS, 1.0, 0.0)]
     filtered_gradient = filter_field(ORIGINS, modes)
     gradient_of_filtered_scalar = scalar_multiplier(degree) * field_value(ORIGINS, modes)
@@ -156,6 +160,7 @@ def test_filter_commutes_with_scalar_gradient(degree):
 
 
 def test_degree_one_scalar_and_vector_responses_differ():
+    r"""Check the minimum-transport relation \(\lambda_1^v=(1+\lambda_1^s)/2\)."""
     scalar = scalar_multiplier(1)
     vector = vector_multiplier(1)
     np.testing.assert_allclose(vector, (1 + scalar) / 2, atol=1e-14)
@@ -163,6 +168,7 @@ def test_degree_one_scalar_and_vector_responses_differ():
 
 
 def test_commuting_kernel_linear_and_constant_inputs():
+    r"""Check \(K_v(\mu)=K(\mu)-(1+\mu)^{-1}\int_{-1}^{\mu}K(t)\,dt\)."""
     mu = np.array([-1.0, -0.8, -0.2, 0.3, 1.0])
     np.testing.assert_allclose(commuting_vector_kernel(mu, 1 + mu), (1 + mu) / 2)
     np.testing.assert_array_equal(commuting_vector_kernel(mu, np.ones_like(mu)), 0)
@@ -230,6 +236,7 @@ def test_legacy_filter_remains_explicitly_available():
 
 
 def test_velocity_increment_matches_structure_function_integrand():
+    r"""Check the longitudinal cubic increment \(q=(\delta u\cdot\hat r)|\delta u|^2\)."""
     initial = np.array([0.3, 1.1, -0.5])
     final = np.array([-0.2, 0.9, 0.7])
     u0, v0 = 0.7, -0.4
@@ -251,6 +258,7 @@ def test_velocity_increment_matches_structure_function_integrand():
 @pytest.mark.parametrize("degree", [1, 2, 3, 5])
 @pytest.mark.parametrize("rotated", [False, True])
 def test_commuting_filter_matches_scalar_harmonic_response(degree, rotated):
+    r"""Check \(\mathcal F_vV_\ell=\lambda_\ell^s V_\ell\) for gradient and rotated-gradient modes."""
     modes = [(degree, AXIS, float(not rotated), float(rotated))]
     actual = filter_field(ORIGINS, modes, commuting=True)
     expected = scalar_multiplier(degree) * field_value(ORIGINS, modes)
@@ -258,6 +266,7 @@ def test_commuting_filter_matches_scalar_harmonic_response(degree, rotated):
 
 
 def test_commuting_filter_for_mixed_divergence_and_curl_field():
+    r"""Check linear superposition \(\mathcal F_v\sum_\ell V_\ell=\sum_\ell\lambda_\ell^sV_\ell\)."""
     modes = [
         (1, unit_vector([1, 2, 3]), 1.3, -0.7),
         (2, unit_vector([-2, 1, 1]), -0.4, 0.8),
@@ -273,6 +282,11 @@ def test_commuting_filter_for_mixed_divergence_and_curl_field():
 
 @pytest.mark.parametrize("commuting", [False, True])
 def test_vector_laplacian_commutes_for_mixed_harmonics(commuting):
+    r"""Check \(\mathcal F_v\Delta_1V=\Delta_1\mathcal F_vV\) using harmonic multipliers.
+
+    This uses the Hodge-Laplacian convention \(\Delta_1V_\ell=-\ell(\ell+1)V_\ell\)
+    on the unit sphere; it does not independently discretize the Laplacian.
+    """
     modes = [
         (1, unit_vector([1, 2, 3]), 1.3, -0.7),
         (2, unit_vector([-2, 1, 1]), -0.4, 0.8),
@@ -300,6 +314,7 @@ def test_vector_laplacian_commutes_for_mixed_harmonics(commuting):
 
 @pytest.mark.parametrize("commuting", [False, True])
 def test_rotation_covariance_for_mixed_velocity_field(commuting):
+    r"""Check rotation covariance \(\mathcal F_v(Q^*V)=Q^*(\mathcal F_vV)\)."""
     axis = unit_vector([1, -1, 2])
     angle = 0.73
     cross = np.array([
@@ -325,6 +340,11 @@ def test_rotation_covariance_for_mixed_velocity_field(commuting):
 
 @pytest.mark.parametrize("commuting", [False, True])
 def test_global_divergence_and_curl_of_filtered_mixed_field(commuting):
+    r"""For harmonic gradient and rotated-gradient modes, check
+    \(\operatorname{div}\mathcal F_vV_\ell=-\ell(\ell+1)\lambda_\ell a_\ell Y_\ell\)
+    and \(\operatorname{curl}\mathcal F_vV_\ell=-\ell(\ell+1)\lambda_\ell b_\ell Y_\ell\).
+    Their integrals over the closed sphere vanish.
+    """
     modes = [
         (1, unit_vector([1, 2, 3]), 1.3, -0.7),
         (2, unit_vector([-2, 1, 1]), -0.4, 0.8),

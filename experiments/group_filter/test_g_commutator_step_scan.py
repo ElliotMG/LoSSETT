@@ -4,6 +4,7 @@ import g_commutator_step_scan as scan
 
 
 def test_step_scan_normalizes_filter_at_each_shifted_origin(monkeypatch):
+    r"""Check \(v/Z-\nabla(f/Z)\) with \(f=2+x\), \(Z=1+0.2x\), and \(v=1\)."""
     def evaluate(x, *_args):
         return 2. + x[0], np.array([1., 0., 0.]), None, 1. + 0.2 * x[0]
 

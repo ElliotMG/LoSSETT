@@ -183,6 +183,16 @@ def estimate_filtered_divergence_and_curl(
 
 
 def test_spherical_gradient_and_rotated_gradient_filtering():
+    r"""For \(f=UR\sin\phi\), check the filtered degree-one identities
+
+    \[
+    \nabla_S\cdot\nabla_S f=-2f/R^2,\quad
+    \operatorname{curl}_S\nabla_S f=0,\quad
+    \nabla_S\cdot(J\nabla_S f)=0,\quad
+    \operatorname{curl}_S(J\nabla_S f)=-2f/R^2.
+    \]
+    The common filtered harmonic multiplier is measured from the filtered field.
+    """
     latitude = np.deg2rad(35.0)
     longitude = np.deg2rad(17.0)
     speed_scale = 12.0

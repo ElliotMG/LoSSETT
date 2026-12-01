@@ -216,6 +216,7 @@ def direct_tangent_plane_divergence_transfer(nradial, length_scale):
 
 
 def test_spherical_transfer_uses_spherical_radial_area():
+    r"""Check the radial measure \(dA=R\sin(r/R)\,dr\,d\theta\) in the transfer."""
     length_scale = 0.4 * RADIUS_EARTH
     r = np.linspace(
         0.0,
@@ -276,6 +277,7 @@ def test_spherical_transfer_uses_spherical_radial_area():
 
 
 def test_tangent_plane_affine_divergence_transfer_converges():
+    r"""For \(\delta u=r\hat r\), check \(D=\tfrac14\int 2\pi r^3G'(r)r\,dr\)."""
     length_scale = 1.0
     reference = direct_tangent_plane_divergence_transfer(
         nradial=8193,
@@ -302,7 +304,7 @@ def test_tangent_plane_affine_divergence_transfer_converges():
 
 
 def test_pure_strain_and_rotation_have_zero_shell_integrals():
-    """Keep the angular controls separate from radial-bin convergence."""
+    r"""For pure strain or rotation, check \(\int_0^{2\pi}(\delta u\cdot\hat r)|\delta u|^2d\theta=0\)."""
     (
         _,
         bins,
@@ -341,6 +343,7 @@ def test_pure_strain_and_rotation_have_zero_shell_integrals():
 
 
 def test_pure_divergence_shell_integral_is_exact_angularly():
+    r"""For \(\delta u=r\hat r\), check the shell integral is \(2\pi r^3\)."""
     (
         _,
         bins,
@@ -388,7 +391,7 @@ def test_pure_divergence_shell_integral_is_exact_angularly():
 
 
 def test_divergence_transfer_converges_as_radial_bins_are_refined():
-    """Check finite-width shells against a direct radial integral."""
+    r"""For \(\delta u=r\hat r\), check \(D=\tfrac14\int 2\pi r^3G'(r)R\sin(r/R)\,dr\)."""
     length_scale = 1.0
     reference = direct_divergence_transfer(
         nradial=8193,
@@ -417,6 +420,8 @@ def test_divergence_transfer_converges_as_radial_bins_are_refined():
 
 
 def test_full_transfer_for_curl_free_spherical_gradient_flow():
+    r"""Check \(\int\delta u_L|\delta u|^2d\theta=2\pi U^3(a^3+\tfrac32ab^2)\),
+    with \(a=-\sin\phi_0\sin(r/R)\) and \(b=\cos\phi_0(\cos(r/R)-1)\)."""
     origin_latitude = np.deg2rad(35.0)
     origin_longitude = 0.25
     speed_scale = 12.0

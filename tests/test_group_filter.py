@@ -17,6 +17,7 @@ def spherical_quadrature(nlat=16):
 
 
 def test_tensor_filter_matches_explicit_fiber_rotations():
+    r"""Check \(\mathcal F_2 T=\int H(R)\,R^*T\,dR\) by explicit fiber rotations."""
     x = np.array([0., 0., 1.])
     y = np.array([[0.6, 0., 0.8], [-0.8, 0., 0.6]])
     rng = np.random.default_rng(42)
@@ -50,6 +51,7 @@ def test_tensor_filter_matches_explicit_fiber_rotations():
 
 @pytest.mark.parametrize("kernel", ["heat", "mollifier"])
 def test_group_filter_full_vector_and_tensor_harmonics(kernel):
+    r"""Check \(\mathcal F_1 v=m_1v\) and \(\mathcal F_2T=T_{\rm iso}+m_2(T-T_{\rm iso})\)."""
     points, weights = spherical_quadrature(80 if kernel == "mollifier" else 30)
     x = np.array([0.3, -0.4, np.sqrt(0.75)])
     vector = np.array([0.7, -0.2, 0.4])
@@ -109,6 +111,7 @@ def test_mollifier_les_moments_against_abel_fiber_integral():
     [(0.1, 29, -0.0117080023184), (0.6, 5, -0.0495582411597)],
 )
 def test_mollifier_cannot_be_a_real_matched_kernel_at_this_scale(scale, degree, expected):
+    r"""A real matched convolution \(H*H\) has multipliers \(m_\ell^2\geq0\)."""
     mu, weights = leggauss(400)
     lower = np.cos(2 * scale)
     x = lower + (1 - lower) * (mu + 1) / 2
@@ -119,6 +122,20 @@ def test_mollifier_cannot_be_a_real_matched_kernel_at_this_scale(scale, degree, 
 
 
 def test_matched_les_shell_identity_with_anelastic_flow():
+    r"""Check the local and shell-averaged matched anelastic identities.
+
+    With \(G=H*H\), \(S_G=\langle|\delta_Ru|^2\rangle_G\), and
+    \(\nabla_\rho\cdot B=\rho^{-1}\nabla\cdot(\rho B)\), the tested local form is
+    \[
+    D_G-\Pi_H=\nabla_\rho\cdot B+
+    \tfrac12[u\cdot\mathcal F_G n+(\mathcal F_Gu)\cdot n
+             -2(\mathcal F_Hu)\cdot(\mathcal F_Hn)],
+    \quad B=A_H-\tfrac12[\mathcal F_G(eu)+eu]+\tfrac14uS_G.
+    \]
+    The second term is the divergence of the commutator flux, not that flux
+    itself. The test also checks the shell mean against the radial divergence
+    \((\rho r^2)^{-1}\partial_r(\rho r^2\overline{B_r})\).
+    """
     points, weights = spherical_quadrature(8)
     time = 0.4
     radius = 1.3

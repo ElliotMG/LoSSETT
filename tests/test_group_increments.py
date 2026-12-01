@@ -18,6 +18,7 @@ from lossett.filtering.group_kernels import (
 
 @pytest.mark.parametrize("time", [0.002, 0.1, 0.5])
 def test_heat_moments_normalization_and_matched_scalar_multipliers(time):
+    r"""Check \(2\pi\int g\,d\mu=1\) and \(m_\ell(G)=e^{-2t\ell(\ell+1)}\)."""
     mu, weights = leggauss(400 if time < 0.01 else 100)
     g, h, k = heat_fiber_moments(mu, 2 * time)
     np.testing.assert_allclose(2 * np.pi * weights @ g, 1, atol=2e-11)
@@ -31,6 +32,7 @@ def test_heat_moments_normalization_and_matched_scalar_multipliers(time):
 
 
 def test_mollifier_matched_group_multipliers():
+    r"""Check matched scalar multipliers \(m_\ell(G)=m_\ell(H)^2\) for \(G=H*H\)."""
     mu, weights = leggauss(128)
     scale = 0.6
     g, h, k = mollifier_fiber_moments(mu, scale)
@@ -49,6 +51,7 @@ def test_mollifier_matched_group_multipliers():
 
 
 def test_mollifier_has_exact_compact_support_at_pilot_scale():
+    r"""Check \(g=h=k=0\) outside \(4a\), and \(m_\ell(G)=m_\ell(H)^2\)."""
     scale = 1e6 / 6382758.772639869
     angles = np.array([0., 4 * scale - 0.01, 4 * scale + 0.01, np.pi])
     moments = mollifier_fiber_moments(np.cos(angles), scale)
@@ -405,6 +408,7 @@ def test_vertical_height_pressure_and_options():
 
 
 def test_constant_cartesian_flow_horizontal_and_vertical_cancel():
+    r"""For constant Cartesian velocity, check \(D_{G,h}+D_{G,v}=0\)."""
     mu, lat_weights = leggauss(8)
     phi = np.arange(16) * 2 * np.pi / 16
     z, az = np.meshgrid(mu, phi, indexing="ij")
@@ -431,6 +435,13 @@ def test_constant_cartesian_flow_horizontal_and_vertical_cancel():
 
 
 def test_anelastic_group_separation_identity():
+    r"""Check \(D_G=X_G+\tfrac14 u\cdot\nabla S_G\) for an anelastic field.
+
+    Here \(S_G=\langle|\delta_Ru|^2\rangle_G\) and
+    \(X_G=-\tfrac12\langle\delta_Ru\cdot\delta_Rn\rangle_G\), with
+    \(n=(u\cdot\nabla)u\). The test reconstructs the radial contribution and
+    evaluates \(X_G\) independently by explicit fiber quadrature.
+    """
     mu, wm = leggauss(18)
     phi = 2 * np.pi * np.arange(36) / 36
     z, az = np.meshgrid(mu, phi, indexing="ij")

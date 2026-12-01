@@ -144,10 +144,7 @@ def test_geometry_weights_valid():
     assert np.all(weights >= 0.0)
 
 def test_geometry_weight_conservation():
-    """
-    Note that this is the same as ensuring that integrating a constant gives
-    2 * pi times that constant.
-    """
+    r"""For each nonempty angular bin, check \(\sum_i w_i=\int_0^{2\pi}d\theta=2\pi\)."""
 
     ds, distance_edges = make_test_geometry()
 
@@ -526,6 +523,7 @@ def test_bearing_due_west():
     )
 
 def test_initial_bearing_trig_identity():
+    r"""For nondegenerate bearings, check \(\sin^2\chi+\cos^2\chi=1\)."""
 
     lats, lons = make_test_lats_lons()
 
