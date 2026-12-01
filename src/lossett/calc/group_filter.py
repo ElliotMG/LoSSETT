@@ -2,14 +2,14 @@
 
 import numpy as np
 
-from lossett.calc.group_increments import _transport
+from lossett.calc.group_increments import _normalize_group_result, _transport
 from lossett.filtering.group_kernels import heat_fiber_moments, mollifier_les_fiber_moments
 
 
 def group_filter_shell(
     origin_direction, target_directions, vectors, tensors, solid_angle_weights,
     *, heat_time=None, mollifier_scale=None, fiber_tolerance=1e-9,
-    quadrature_tolerance=1e-2,
+    quadrature_tolerance=1e-2, normalization="none",
 ):
     """Filter Cartesian vectors and rank-two tensors at one shell origin.
 
@@ -17,7 +17,9 @@ def group_filter_shell(
     result uses the LES filter H: choose its heat time or scalar mollifier
     angular scale, matching the corresponding group_increment_shell option.
     Weights integrate solid angle over the full sphere, without renormalizing
-    individual samples or the paired kernels.
+    individual samples or the paired kernels by default. With
+    ``normalization="row"``, divide both filtered fields by the discrete kernel
+    mass, which is returned unmodified and still checked against the tolerance.
     """
     x = np.asarray(origin_direction, dtype=float)
     y = np.asarray(target_directions, dtype=float)
@@ -39,6 +41,8 @@ def group_filter_shell(
         raise ValueError("solid angle weights must be nonnegative and sum to 4*pi")
     if not np.isfinite(quadrature_tolerance) or quadrature_tolerance <= 0:
         raise ValueError("quadrature_tolerance must be positive and finite")
+    if normalization not in ("none", "row"):
+        raise ValueError("normalization must be 'none' or 'row'")
     if (heat_time is None) == (mollifier_scale is None):
         raise ValueError("specify exactly one of heat_time and mollifier_scale")
     mu = np.clip(y @ x, -1, 1)
@@ -72,8 +76,9 @@ def group_filter_shell(
         g[:, None, None] * (isotropic + antisymmetric + radial)
         + h[:, None, None] * mixed + k[:, None, None] * traceless
     )
-    return {
+    result = {
         "vector": np.einsum("n,ni->i", weights, vector_samples),
         "tensor": np.einsum("n,nij->ij", weights, tensor_samples),
         "kernel_mass": mass,
     }
+    return _normalize_group_result(result, normalization)

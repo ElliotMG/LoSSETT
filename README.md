@@ -88,7 +88,22 @@ The returned `horizontal`, `structure`, `vertical_flux`, and `mixed_moment`
 are per unit mass. The returned `kernel_mass` measures the discrete integral
 of the endpoint kernel; the grid routine raises if it differs from one by
 more than `quadrature_tolerance` (default 0.01). This is only a necessary
-resolution check, not a guarantee of accuracy. Pass the moments from multiple levels, origin velocity,
+resolution check, not a guarantee of accuracy.
+
+The increment routines and `group_filter_shell` accept `normalization="none"`
+(the default) or `"row"`. Row normalization divides each filtered field or
+increment moment by its own origin's discrete kernel mass; `kernel_mass`
+always reports the original mass, and existing mass checks still apply.
+The unnormalized discrete filter approximates the commuting continuous
+operator but can have constant-field and global-mean errors. Row normalization
+preserves scalar constants, but generally preserves neither global means nor
+commutation with derivatives. It also changes the discrete H and G operators:
+their independent row normalizations do not guarantee `G = H*H`, so the
+unmodified matched-filter identities need not hold. No globally conservative
+normalization is currently provided; compare the options and check convergence
+for the intended fields and scales.
+
+Pass the moments from multiple levels, origin velocity,
 and radial direction to `reconstruct_group_vertical` for one radial ray.
 It accepts `fluid="boussinesq"` or `"anelastic"` and
 `coordinate_type="height"` or `"pressure"`. Pressure is in Pa and requires
@@ -149,6 +164,10 @@ coordinates still require density and gravity for Boussinesq hydrostatic
 conversion. Use `--mollifier-scale` instead of `--heat-time` to select the
 matched mollifier. Keep the same angular kernel parameter and atmosphere
 on all shells. The CLI will not overwrite an existing output.
+Use `--normalization row` to opt in to row normalization; otherwise it is
+`none`. The choice is recorded in output metadata, and vertical reconstruction
+rejects shells with different choices. Older shell outputs without that metadata
+are treated as `none`.
 For the matched mollifier, the shell workflow requires the G support diameter
 `2*min(4*mollifier_scale, pi)` to be at least four times the larger of the
 latitude spacing and equatorial longitude spacing, and warns below ten.

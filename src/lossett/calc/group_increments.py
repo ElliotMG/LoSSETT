@@ -117,10 +117,22 @@ def _transport(vector, source, target):
     return result
 
 
+def _normalize_group_result(result, normalization):
+    if normalization not in ("none", "row"):
+        raise ValueError("normalization must be 'none' or 'row'")
+    if normalization == "none":
+        return result
+    mass = result["kernel_mass"]
+    if not np.isfinite(mass) or mass <= 0:
+        raise ValueError("row normalization requires a positive finite kernel mass")
+    return {key: value if key == "kernel_mass" else value / mass for key, value in result.items()}
+
+
 def group_increment_shell(
     origin_direction, origin_velocity, target_directions, target_velocity,
     horizontal_velocity_gradient, horizontal_w_gradient, solid_angle_weights,
     *, radius, heat_time=None, mollifier_scale=None, atmosphere="deep", fiber_tolerance=1e-9,
+    normalization="none",
 ):
     """Compute one origin's matched-group moments and horizontal transfer.
 
@@ -133,13 +145,16 @@ def group_increment_shell(
     time 2*heat_time; the matched LES filter has heat_time. Alternatively,
     mollifier_scale selects a matched group filter whose LES scalar endpoint
     kernel is the standard mollifier with that angular scale in radians.
+    ``normalization="row"`` divides the moments by the discrete kernel mass,
+    which is still returned unmodified; the default is unnormalized.
     """
-    return _group_increment_shell(
+    result = _group_increment_shell(
         origin_direction, origin_velocity, target_directions, target_velocity,
         horizontal_velocity_gradient, horizontal_w_gradient, solid_angle_weights,
         radius=radius, heat_time=heat_time, mollifier_scale=mollifier_scale,
         atmosphere=atmosphere, fiber_tolerance=fiber_tolerance,
     )
+    return _normalize_group_result(result, normalization)
 
 
 def _validate_group_targets(y, uy, grad, gradw, weights):
@@ -236,16 +251,18 @@ def group_increment_grid(
     directions, velocity, horizontal_velocity_gradient, horizontal_w_gradient,
     solid_angle_weights, *, radius, heat_time=None, mollifier_scale=None,
     atmosphere="deep", fiber_tolerance=1e-9, quadrature_tolerance=1e-2,
-    cache_longitude_moments=False, compact_support=False, pair_backend="numpy",
+    cache_longitude_moments=False, compact_support=False, pair_backend="numpy", normalization="none",
 ):
     """Apply the reference single-shell implementation at all grid points.
 
     All grid dimensions precede the vector or tensor component dimensions.
-    No missing-data masking or local renormalization is performed. The optional cache
+    No missing-data masking is performed. The optional cache
     requires a latitude-by-longitude grid invariant under uniform rotations.
     ``compact_support`` restricts matched-mollifier targets to their exact
     support and requires the same regular-longitude grid.
     ``pair_backend="numba"`` uses compiled pairwise accumulation.
+    ``normalization="row"`` divides each origin's moments by its raw kernel mass;
+    the returned mass and its quadrature-tolerance check remain unmodified.
     """
     directions = np.asarray(directions, dtype=float)
     if directions.ndim < 2 or directions.shape[-1] != 3:
@@ -258,6 +275,8 @@ def group_increment_grid(
     weights = np.asarray(solid_angle_weights, dtype=float)
     if not np.isfinite(quadrature_tolerance) or quadrature_tolerance <= 0:
         raise ValueError("quadrature_tolerance must be positive and finite")
+    if normalization not in ("none", "row"):
+        raise ValueError("normalization must be 'none' or 'row'")
     if velocity.shape != grid_shape + (3,) or grad.shape != grid_shape + (3, 3) or gradw.shape != grid_shape + (3,) or weights.shape != grid_shape:
         raise ValueError("grid input shapes do not match")
     if pair_backend not in ("numpy", "numba"):
@@ -380,6 +399,7 @@ def group_increment_grid(
                 f"endpoint quadrature under-resolves the kernel at origin {i}: "
                 f"kernel mass is {result['kernel_mass']:.8g}"
             )
+        result = _normalize_group_result(result, normalization)
         for key in output:
             output[key][i] = result[key]
     return {

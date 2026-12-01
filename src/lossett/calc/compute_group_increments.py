@@ -51,7 +51,7 @@ def shell_dataset(
     ds, *, time_index, level_index, level_dim, coordinate_type, coordinate_unit,
     radius, heat_time=None, mollifier_scale=None, atmosphere="deep",
     quadrature_tolerance=0.01, cache_longitude_moments=False, compact_support=False, pair_backend="numpy",
-    allow_underresolved_support=False,
+    allow_underresolved_support=False, normalization="none",
 ):
     """Calculate and package one shell; velocities are east/north/radial in m/s."""
     valid_units = {"height": {"m": 1.0}, "pressure": {"Pa": 1.0, "hPa": 100.0}}
@@ -109,7 +109,7 @@ def shell_dataset(
         directions, velocity, grad, gradw, weights, radius=radius, heat_time=heat_time,
         mollifier_scale=mollifier_scale, atmosphere=atmosphere,
         quadrature_tolerance=quadrature_tolerance, cache_longitude_moments=cache_longitude_moments,
-        compact_support=compact_support, pair_backend=pair_backend,
+        compact_support=compact_support, pair_backend=pair_backend, normalization=normalization,
     )
     coordinate = float(selected[level_dim].values) * valid_units[coordinate_type][coordinate_unit]
     if not np.isfinite(coordinate) or (coordinate_type == "pressure" and coordinate <= 0):
@@ -132,6 +132,7 @@ def shell_dataset(
             "pair_backend": pair_backend,
             "quadrature_tolerance": float(quadrature_tolerance),
             "allow_underresolved_support": bool(allow_underresolved_support),
+            "normalization": normalization,
             "time_value": str(selected.time.values),
         },
     )
@@ -152,9 +153,14 @@ def vertical_dataset(shells, *, fluid, reference_density=None, gravity=None):
     if len(shells) < 3:
         raise ValueError("at least three shell outputs are required")
     first = shells[0]
+    normalization = first.attrs.get("normalization", "none")
+    if normalization not in ("none", "row"):
+        raise ValueError("invalid shell normalization metadata")
     keys = ("diagnostic", "coordinate_type", "coordinate_units", "atmosphere", "kernel",
             "kernel_parameter", "quadrature_tolerance", "time_value")
     for shell in shells[1:]:
+        if shell.attrs.get("normalization", "none") != normalization:
+            raise ValueError("shell normalization metadata do not match")
         if any(shell.attrs[key] != first.attrs[key] for key in keys):
             raise ValueError("shell metadata do not match")
         if any(not np.array_equal(shell[dim].values, first[dim].values)
@@ -216,6 +222,7 @@ def vertical_dataset(shells, *, fluid, reference_density=None, gravity=None):
                 reference_density=rho, gravity=gravity,
             )
     attrs = dict(first.attrs)
+    attrs["normalization"] = normalization
     attrs.pop("coordinate_value")
     attrs.pop("radius_m")
     attrs.pop("velocity_source", None)
@@ -264,6 +271,8 @@ def main(argv=None):
     kernel.add_argument("--mollifier-scale", type=float)
     shell.add_argument("--atmosphere", choices=("deep", "shallow"), default="deep")
     shell.add_argument("--quadrature-tolerance", type=float, default=0.01)
+    shell.add_argument("--normalization", choices=("none", "row"), default="none",
+                       help="optionally divide each origin's moments by its discrete kernel mass")
     shell.add_argument("--allow-underresolved-support", action="store_true",
                        help="override the four-grid-spacing G-support diameter floor")
     shell.add_argument("--cache-longitude-moments", action="store_true",
@@ -313,6 +322,7 @@ def main(argv=None):
                 compact_support=args.compact_support,
                 pair_backend=args.pair_backend,
                 allow_underresolved_support=args.allow_underresolved_support,
+                normalization=args.normalization,
             )
             out.attrs["velocity_source"] = str(Path(args.velocity_file).resolve())
             if hydrostatic_metadata is not None:

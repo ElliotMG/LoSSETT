@@ -62,7 +62,10 @@ def test_shell_cli_support_override(tmp_path, monkeypatch):
     source, output = tmp_path / "input.nc", tmp_path / "shell.zarr"
     ds.to_netcdf(source)
 
-    def fake_increment_grid(directions, *_args, **_kwargs):
+    seen_normalizations = []
+
+    def fake_increment_grid(directions, *_args, **kwargs):
+        seen_normalizations.append(kwargs["normalization"])
         shape = directions.shape[:-1]
         return {name: np.zeros(shape + ((3,) if name == "mixed_moment" else ()))
                 for name in ("horizontal", "structure", "vertical_flux", "mixed_moment", "kernel_mass")}
@@ -77,9 +80,11 @@ def test_shell_cli_support_override(tmp_path, monkeypatch):
         main(args)
     assert not output.exists()
     with pytest.warns(UserWarning, match="G support diameter"):
-        main([*args, "--allow-underresolved-support"])
+        main([*args, "--allow-underresolved-support", "--normalization", "row"])
     with xr.open_zarr(output) as result:
         assert result.attrs["allow_underresolved_support"]
+        assert result.attrs["normalization"] == "row"
+    assert seen_normalizations == ["row"]
 
 
 def test_support_override_keeps_kernel_mass_check():
@@ -164,6 +169,17 @@ def test_shell_and_vertical_zarr_workflow(tmp_path):
         np.testing.assert_allclose(result.vertical.values[:, i, j], expected)
         with pytest.raises(ValueError, match="hydrostatic profile"):
             vertical_dataset(shells, fluid="anelastic", reference_density=[1, 2, 2], gravity=10)
+        shells[1].attrs["normalization"] = "row"
+        with pytest.raises(ValueError, match="normalization"):
+            vertical_dataset(shells, fluid="anelastic", reference_density=[1, 1.4, 2], gravity=10)
+        shells[1].attrs["normalization"] = "none"
+        shells[0].attrs.pop("normalization")
+        legacy = vertical_dataset(shells, fluid="anelastic", reference_density=[1, 1.4, 2], gravity=10)
+        assert legacy.attrs["normalization"] == "none"
+        shells[0].attrs["normalization"] = "invalid"
+        with pytest.raises(ValueError, match="normalization"):
+            vertical_dataset(shells, fluid="anelastic", reference_density=[1, 1.4, 2], gravity=10)
+        shells[0].attrs["normalization"] = "none"
         shells[1].attrs["kernel_parameter"] = 0.5
         with pytest.raises(ValueError, match="metadata"):
             vertical_dataset(shells, fluid="anelastic", reference_density=[1, 1.4, 2], gravity=10)

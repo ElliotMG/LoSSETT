@@ -196,6 +196,43 @@ def test_grid_rejects_underresolved_filter():
         )
 
 
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+@pytest.mark.parametrize("kernel", [{"heat_time": 0.3}, {"mollifier_scale": 0.6}])
+def test_row_normalized_increments_use_raw_kernel_mass(backend, kernel):
+    if backend == "numba":
+        pytest.importorskip("numba")
+    points = np.concatenate((np.eye(3), -np.eye(3)))
+    velocity = np.array([[.2, .4, .6], [.3, -.1, .2], [.4, .3, -.2],
+                         [-.2, .1, .5], [.1, -.4, .3], [-.3, -.2, .7]])
+    weights = np.pi * np.array([.2, .3, .8, .2, .3, 2.2])
+    grad = np.zeros((6, 3, 3))
+    gradw = np.zeros((6, 3))
+    kwargs = dict(radius=1., quadrature_tolerance=10, pair_backend=backend, **kernel)
+    raw = group_increment_grid(points, velocity, grad, gradw, weights, **kwargs)
+    row = group_increment_grid(points, velocity, grad, gradw, weights, normalization="row", **kwargs)
+    np.testing.assert_allclose(row["kernel_mass"], raw["kernel_mass"])
+    for key in ("horizontal", "structure", "vertical_flux"):
+        np.testing.assert_allclose(row[key], raw[key] / raw["kernel_mass"], atol=1e-14)
+    np.testing.assert_allclose(row["mixed_moment"], raw["mixed_moment"] / raw["kernel_mass"][:, None], atol=1e-14)
+    single = group_increment_shell(
+        points[0], velocity[0], points, velocity, grad, gradw, weights,
+        radius=1., normalization="row", **kernel,
+    )
+    for key in row:
+        np.testing.assert_allclose(single[key], row[key][0], atol=1e-14)
+
+
+def test_row_normalization_rejects_zero_kernel_mass(monkeypatch):
+    points = np.concatenate((np.eye(3), -np.eye(3)))
+    monkeypatch.setattr(group_increments, "heat_fiber_moments", lambda mu, *_args, **_kwargs: (mu * 0,) * 3)
+    with pytest.raises(ValueError, match="positive finite kernel mass"):
+        group_increment_shell(
+            points[0], np.zeros(3), points, np.zeros((6, 3)), np.zeros((6, 3, 3)),
+            np.zeros((6, 3)), np.full(6, 4 * np.pi / 6),
+            radius=1., heat_time=0.3, normalization="row",
+        )
+
+
 @pytest.mark.parametrize("kernel", [{"heat_time": 0.2}, {"mollifier_scale": 0.6}])
 def test_cached_longitude_moments_match_reference(kernel):
     lat = np.linspace(-np.pi / 2, np.pi / 2, 3)
@@ -299,7 +336,8 @@ def test_compact_support_reports_empty_selection():
         ({"mollifier_scale": 1.0}, True, False, "deep"),
     ],
 )
-def test_numba_pair_backend_matches_numpy(kernel, cache, compact, atmosphere):
+@pytest.mark.parametrize("normalization", ["none", "row"])
+def test_numba_pair_backend_matches_numpy(kernel, cache, compact, atmosphere, normalization):
     pytest.importorskip("numba")
     lat, lon = np.meshgrid(np.linspace(-np.pi / 2, np.pi / 2, 5), 0.37 + np.arange(8) * np.pi / 4, indexing="ij")
     points = np.stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)), axis=-1)
@@ -309,7 +347,7 @@ def test_numba_pair_backend_matches_numpy(kernel, cache, compact, atmosphere):
     gradw = np.einsum("...ij,j->...i", projector, [0.2, -0.1, 0.4])
     weights = np.full(lat.shape, 4 * np.pi / lat.size)
     args = (points, velocity, grad, gradw, weights)
-    options = dict(radius=2., quadrature_tolerance=5., atmosphere=atmosphere,
+    options = dict(radius=2., quadrature_tolerance=5., atmosphere=atmosphere, normalization=normalization,
                    cache_longitude_moments=cache, compact_support=compact, **kernel)
     expected = group_increment_grid(*args, **options)
     actual = group_increment_grid(*args, pair_backend="numba", **options)

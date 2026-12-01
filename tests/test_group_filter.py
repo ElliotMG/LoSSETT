@@ -16,6 +16,82 @@ def spherical_quadrature(nlat=16):
     return points.reshape(-1, 3), area.ravel()
 
 
+def test_row_normalized_filter_preserves_constants_but_not_global_mean():
+    r"""Check \(\mathcal F_{\rm row}1=1\), but not necessarily
+    \(\sum_iw_i\mathcal F_{\rm row}f_i=\sum_iw_if_i\)."""
+    points = np.concatenate((np.eye(3), -np.eye(3)))
+    weights = np.pi * np.array([.2, .3, .8, .2, .3, 2.2])
+    tensors = points[:, :, None] * points[:, None, :]
+    f = points[:, 2]**2
+
+    def filter_radial(values, normalization):
+        return [
+            group_filter_shell(
+                x, points, values[:, None] * points, tensors, weights,
+                heat_time=0.3, quadrature_tolerance=10, normalization=normalization,
+            )
+            for x in points
+        ]
+
+    constants = filter_radial(np.ones(6), "row")
+    np.testing.assert_allclose([r["vector"] @ x for r, x in zip(constants, points)], 1, atol=1e-14)
+    raw = filter_radial(f, "none")
+    row = filter_radial(f, "row")
+    np.testing.assert_allclose([r["kernel_mass"] for r in row], [r["kernel_mass"] for r in raw])
+    for unnormalized, normalized in zip(raw, row):
+        np.testing.assert_allclose(normalized["vector"], unnormalized["vector"] / unnormalized["kernel_mass"])
+        np.testing.assert_allclose(normalized["tensor"], unnormalized["tensor"] / unnormalized["kernel_mass"])
+    filtered_mean = weights @ np.array([r["vector"] @ x for r, x in zip(row, points)]) / (4 * np.pi)
+    input_mean = weights @ f / (4 * np.pi)
+    assert abs(filtered_mean - input_mean) > 0.01
+
+
+def test_filter_rejects_unknown_normalization():
+    points, weights = spherical_quadrature(4)
+    with pytest.raises(ValueError, match="normalization"):
+        group_filter_shell(
+            points[0], points, points, np.zeros((len(points), 3, 3)), weights,
+            heat_time=0.3, normalization="sinkhorn",
+        )
+
+
+def test_row_normalization_changes_filter_gradient_commutator():
+    r"""Check \(C_{\rm row}=C_{\rm raw}/Z+(\mathcal F f)\nabla Z/Z^2\),
+    where \(C=\mathcal F\nabla f-\nabla\mathcal F f\) and \(Z=\mathcal F1\)."""
+    points = np.concatenate((np.eye(3), -np.eye(3)))
+    weights = np.pi * np.array([.2, .3, .8, .2, .3, 2.2])
+    tensors = np.zeros((6, 3, 3))
+    a = np.array([.3, .5, .8])
+    f = points @ a
+    gradient = a - f[:, None] * points
+    x = np.array([0., 0., 1.])
+    tangent = np.array([1., 0., 0.])
+    step = 1e-5
+
+    def scalar_at(origin, normalization):
+        result = group_filter_shell(
+            origin, points, f[:, None] * points, tensors, weights,
+            heat_time=0.3, quadrature_tolerance=10, normalization=normalization,
+        )
+        return result["vector"] @ origin, result["kernel_mass"]
+
+    plus = x * np.cos(step) + tangent * np.sin(step)
+    minus = x * np.cos(step) - tangent * np.sin(step)
+    raw, mass = scalar_at(x, "none")
+    raw_plus, mass_plus = scalar_at(plus, "none")
+    raw_minus, mass_minus = scalar_at(minus, "none")
+    row_plus, _ = scalar_at(plus, "row")
+    row_minus, _ = scalar_at(minus, "row")
+    filtered_gradient = group_filter_shell(
+        x, points, gradient, tensors, weights, heat_time=0.3, quadrature_tolerance=10,
+    )["vector"] @ tangent
+    raw_commutator = filtered_gradient - (raw_plus - raw_minus) / (2 * step)
+    row_commutator = filtered_gradient / mass - (row_plus - row_minus) / (2 * step)
+    mass_gradient = (mass_plus - mass_minus) / (2 * step)
+    assert abs(row_commutator - raw_commutator) > 1e-3
+    np.testing.assert_allclose(row_commutator, raw_commutator / mass + raw * mass_gradient / mass**2, atol=1e-9)
+
+
 def test_tensor_filter_matches_explicit_fiber_rotations():
     r"""Check \(\mathcal F_2 T=\int H(R)\,R^*T\,dR\) by explicit fiber rotations."""
     x = np.array([0., 0., 1.])
