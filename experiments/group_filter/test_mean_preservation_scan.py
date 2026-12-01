@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from lossett.calc.compute_group_increments import _solid_angles
-from mean_preservation_scan import ring_average_filter
+from mean_preservation_scan import ring_average_filter, zonal_field_statistics
 
 
 def test_ring_averages_match_explicit_full_grid_filter():
@@ -34,3 +34,13 @@ def test_ring_average_filter_rejects_zero_mass():
     latitude = np.linspace(-np.pi / 2, np.pi / 2, 5)
     with pytest.raises(ValueError, match="kernel mass"):
         ring_average_filter(latitude, 8, np.ones(5), np.ones((5, 1)), 1., lambda d: np.zeros_like(d))
+
+
+def test_zonal_statistics_use_float64_for_float32_input():
+    u = np.array([[10000., 10001., 10002., 10003.]], dtype=np.float32)
+    v = np.ones_like(u)
+    w = np.array([[.1, .2, .3, .4]], dtype=np.float32)
+    zonal, squares = zonal_field_statistics(u, v, w)
+    energy = (u.astype(float)**2 + v.astype(float)**2 + w.astype(float)**2) / 2
+    np.testing.assert_allclose(zonal[0, 2], np.mean(energy), rtol=0, atol=1e-8)
+    np.testing.assert_allclose(squares[0, 2], np.mean(energy**2), rtol=0, atol=1)

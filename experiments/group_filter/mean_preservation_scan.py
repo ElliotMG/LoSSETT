@@ -14,15 +14,26 @@ from h_twice_quadrature_study import clenshaw_curtis_weights
 from lossett.calc.compute_group_increments import _solid_angles
 
 
+def zonal_field_statistics(u, v, w):
+    u, v, w = (np.asarray(value, dtype=np.float64) for value in (u, v, w))
+    if u.ndim != 2 or v.shape != u.shape or w.shape != u.shape:
+        raise ValueError("velocity components must have matching latitude-longitude shapes")
+    if not all(np.isfinite(value).all() for value in (u, v, w)):
+        raise ValueError("input velocity must be finite")
+    fields = np.stack((np.ones_like(w), w, (u*u + v*v + w*w) / 2), axis=-1)
+    return fields.mean(axis=1), (fields**2).mean(axis=1)
+
+
 def ring_average_filter(latitude, nlon, row_weights, zonal_fields, support, kernel):
     """Return zonal means of raw filtered scalars and the raw mass on each ring."""
     latitude = np.asarray(latitude)
     row_weights = np.asarray(row_weights)
     zonal_fields = np.asarray(zonal_fields)
-    if latitude.ndim != 1 or row_weights.shape != latitude.shape or zonal_fields.shape[0] != latitude.size:
+    if (latitude.ndim != 1 or row_weights.shape != latitude.shape or zonal_fields.ndim != 2
+            or zonal_fields.shape[0] != latitude.size):
         raise ValueError("latitude, row weights and zonal field shapes do not match")
-    if zonal_fields.ndim != 2 or nlon < 4 or not 0 < support <= np.pi:
-        raise ValueError("fields must be two-dimensional, with valid longitude count and support")
+    if nlon < 4 or not 0 < support <= np.pi:
+        raise ValueError("longitude count and support must be valid")
     cos_lon = np.cos(2 * np.pi * np.arange(nlon) / nlon)
     sin_lat, cos_lat = np.sin(latitude), np.cos(latitude)
     filtered = np.empty_like(zonal_fields, dtype=float)
@@ -57,12 +68,8 @@ def main():
     longitude = np.deg2rad(field.longitude.values)
     cell = _solid_angles(latitude, longitude)
     nlat, nlon = len(latitude), len(longitude)
-    u, v, w = (np.asarray(field[name].transpose("latitude", "longitude").values) for name in ("u", "v", "w"))
-    if not all(np.isfinite(value).all() for value in (u, v, w)):
-        raise ValueError("input velocity must be finite")
-    fields = np.stack((np.ones_like(w), w, (u*u + v*v + w*w) / 2), axis=-1)
-    zonal = fields.mean(axis=1)
-    zonal_squares = (fields**2).mean(axis=1)
+    u, v, w = (field[name].transpose("latitude", "longitude").values for name in ("u", "v", "w"))
+    zonal, zonal_squares = zonal_field_statistics(u, v, w)
     quadratures = {
         "cell": cell[:, 0],
         "clenshaw_curtis": clenshaw_curtis_weights(nlat - 1) * 2 * np.pi / nlon,
