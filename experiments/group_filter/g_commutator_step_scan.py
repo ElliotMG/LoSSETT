@@ -14,6 +14,10 @@ from h_twice_quadrature_study import clenshaw_curtis_weights
 from lossett.calc.compute_group_increments import _solid_angles
 
 
+def step_sizes(degree, spacing):
+    return [.02 / degree] + [spacing / factor for factor in (8, 32, 128, 512)]
+
+
 def commutators(x, y, weights, splines, support, degree, steps, peak):
     _, vector, _, mass = evaluate(x, y, weights, splines, support, degree)
 
@@ -33,7 +37,7 @@ def commutators(x, y, weights, splines, support, degree, steps, peak):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--grid", type=int, default=320)
+    parser.add_argument("--grid", type=int, choices=(320, 640, 1280, 2560), default=320)
     parser.add_argument("--tag", required=True)
     args = parser.parse_args()
     out = ROOT / f"g_commutator_step_scan_{args.tag}"
@@ -54,9 +58,8 @@ def main():
         for row, phase_lat, phase_lon, degree in ((nlat - 1, 0., 0., 2), (nlat // 2, .5, .5, 4)):
             phi, lam = lat[row] + phase_lat * dlat, phase_lon * dlon
             x = np.array([np.cos(phi) * np.cos(lam), np.cos(phi) * np.sin(lam), np.sin(phi)])
-            original_step = .02 / degree
-            steps = [original_step / factor for factor in (1, 4, 16, 64)]
-            rows = np.flatnonzero(np.abs(lat - phi) <= support + 4 * original_step + 1e-9)
+            steps = step_sizes(degree, spacing)
+            rows = np.flatnonzero(np.abs(lat - phi) <= support + 4 * max(steps) + 1e-9)
             y = np.stack((np.cos(lat[rows])[:, None] * np.cos(lon)[None, :],
                           np.cos(lat[rows])[:, None] * np.sin(lon)[None, :],
                           np.broadcast_to(np.sin(lat[rows])[:, None], (len(rows), nlon))),
