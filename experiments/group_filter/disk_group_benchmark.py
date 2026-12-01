@@ -18,11 +18,20 @@ from lossett.calc.group_increments import _transport, latlon_shell_fields
 from lossett.filtering.group_kernels import mollifier_fiber_moments
 
 
+def select_rows(nlat, count, exclude_poles=False, hemisphere=False):
+    if hemisphere:
+        return np.arange(1 if exclude_poles else 0, nlat // 2 + 1)
+    return np.unique(np.linspace(1 if exclude_poles else 0,
+                                 nlat - 2 if exclude_poles else nlat - 1, count, dtype=int))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--velocity-file", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--rows", type=int, default=5)
+    parser.add_argument("--rows", type=int, default=5, help="sampled rings; ignored with --hemisphere")
+    parser.add_argument("--hemisphere", action="store_true",
+                        help="benchmark every southern-hemisphere ring, including the equator")
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--radius", type=float, default=6382758.772639869)
     parser.add_argument("--scale", type=float, default=0.1566720654220191)
@@ -59,9 +68,12 @@ def main():
     if args.exclude_pole_origins:
         if not (np.isclose(abs(lat[0]), np.pi / 2) and np.isclose(abs(lat[-1]), np.pi / 2)):
             parser.error("--exclude-pole-origins requires a grid with pole endpoints")
-        rows = np.unique(np.linspace(1, nlat - 2, args.rows, dtype=int))
-    else:
-        rows = np.unique(np.linspace(0, nlat - 1, args.rows, dtype=int))
+    if args.hemisphere and (nlat % 2 == 0 or not np.isclose(lat[0], -np.pi / 2)
+                            or not np.isclose(lat[-1], np.pi / 2)
+                            or not np.isclose(lat[nlat // 2], 0.)
+                            or not np.all(np.diff(lat) > 0)):
+        parser.error("--hemisphere requires an ascending pole-to-pole grid with an equator row")
+    rows = select_rows(nlat, args.rows, args.exclude_pole_origins, args.hemisphere)
     velocity_fields = [
         np.array(field[name].values, dtype=np.float64, copy=True) for name in ("u", "v", "w")
     ]
@@ -119,7 +131,8 @@ def main():
         "origin_latitudes_degrees": np.rad2deg(lat[rows]).tolist(),
         "number_of_origins": len(rows) * nlon, "radius_m": args.radius, "mollifier_scale": args.scale,
         "scope": "selected latitude rings, all longitudes; reports input, field, archive, compute and output stages",
-        "origin_row_policy": "exclude poles" if args.exclude_pole_origins else "include grid endpoints",
+        "origin_row_policy": ("southern hemisphere" if args.hemisphere else "sampled rings")
+                             + ("; exclude pole" if args.exclude_pole_origins else "; include pole"),
         "polar_vector_repairs": polar_repairs,
         "input_read_seconds": input_read,
         "field_geometry_setup_seconds": geometry_setup,
