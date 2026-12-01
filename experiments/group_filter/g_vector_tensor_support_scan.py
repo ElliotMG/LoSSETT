@@ -90,6 +90,17 @@ def evaluate(x0, y, w, splines, support, degree):
             float(np.sum(w*g)))
 
 
+def evaluate_scalar(x0, y, w, spline, support, degree):
+    distance = np.arccos(np.clip(y @ x0, -1, 1))
+    g = np.where(distance < support, spline(np.minimum(distance, support)), 0.)
+    values = L.legval(y @ A, [0] * degree + [1])
+    return float(np.sum(w * g * values)), float(np.sum(w * g))
+
+
+def origin_step(degree, angular_spacing):
+    return min(.02 / max(degree, 1), angular_spacing / 128)
+
+
 def reference(x0, splines, support, degree, ntheta=300, nphi=256):
     a = np.cross(x0, [0., 0., 1.]) if abs(x0[2]) < .99 else np.cross(x0, [1., 0., 0.])
     a /= np.linalg.norm(a)
@@ -173,7 +184,7 @@ def main():
                         lam0 = phase_lon*dlon
                         x0 = np.array([np.cos(phi0)*np.cos(lam0), np.cos(phi0)*np.sin(lam0), np.sin(phi0)])
                         for degree in sorted(set(scalar_degrees)):
-                            step = 0.02/max(degree, 1)
+                            step = origin_step(degree, spacing / RADIUS)
                             margin = support+4*step+1e-9
                             rows = np.flatnonzero(np.abs(lat-phi0) <= margin)
                             if len(rows) == 0:
@@ -200,13 +211,14 @@ def main():
                                 if degree in vector_degrees:
                                     record["vector_error"] = float(np.linalg.norm(v-ref_v))/peak_v
                                     record["vector_error_renormalized"] = float(np.linalg.norm(v/z-ref_v))/peak_v
+                                    record["commutator_step_radians"] = step
 
                                     def raw_scalar(x):
-                                        return evaluate(x, xyz, w, splines, support, degree)[0]
+                                        return evaluate_scalar(x, xyz, w, splines[0], support, degree)[0]
 
                                     def renorm_scalar(x):
-                                        value = evaluate(x, xyz, w, splines, support, degree)
-                                        return value[0]/value[3]
+                                        value, mass = evaluate_scalar(x, xyz, w, splines[0], support, degree)
+                                        return value / mass
                                     grad_raw = scalar_origin_gradient(raw_scalar, x0, step)
                                     grad_renorm = scalar_origin_gradient(renorm_scalar, x0, step)
                                     record["commutator_raw"] = float(np.linalg.norm(v-grad_raw))/peak_v
@@ -223,7 +235,8 @@ def main():
     with (out/"results.json").open("x") as stream:
         json.dump({"host": socket.gethostname(), "job_id": os.environ.get("SLURM_JOB_ID"), "results": results,
                    "caveats": "harmonic test fields; tensor normalised by the sampled peak Frobenius norm; "
-                              "commutator uses a fourth-order origin-difference of the discrete scalar filter"},
+                              "commutator uses a fourth-order origin-difference of the discrete scalar filter "
+                              "with step at most 1/128 of the largest angular grid spacing"},
                   stream, indent=1)
         stream.write("\n")
 
