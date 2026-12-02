@@ -80,7 +80,7 @@ def local_derivatives(latitude, longitude, dlat, dlon, evaluate):
     return gradient, divergence, curl
 
 
-def filter_at(x, data, weights, splines, support):
+def filter_at(x, data, weights, splines, support, *, return_mass=False):
     points = data["points"].reshape(-1, 3)
     distance = np.arccos(np.clip(points @ x, -1, 1))
     inside = distance < support
@@ -96,8 +96,9 @@ def filter_at(x, data, weights, splines, support):
         transported = _transport(v, y, np.broadcast_to(x, y.shape))
         return np.einsum("n,ni->i", w * h, transported)
 
-    return (scalar("scalar"), vector("gradient"), vector("rotation"),
-            vector("discrete_gradient"), scalar("divergence"), scalar("curl"))
+    result = (scalar("scalar"), vector("gradient"), vector("rotation"),
+              vector("discrete_gradient"), scalar("divergence"), scalar("curl"))
+    return (*result, float(np.sum(w * g))) if return_mass else result
 
 
 def main():

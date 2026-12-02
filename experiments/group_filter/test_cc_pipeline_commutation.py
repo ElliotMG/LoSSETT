@@ -51,6 +51,24 @@ def test_tangent_vector_filter_matches_group_filter():
     np.testing.assert_allclose(result[1], expected["vector"], rtol=0, atol=1e-12)
 
 
+def test_filter_at_can_return_kernel_mass():
+    r"""Check \(Z(x)=\sum_yw_y g(x\cdot y)\) is returned without changing filtered fields."""
+    data = field_grid(16)
+    weights = _solid_angles(data["latitude"], data["longitude"])
+    points = data["points"].reshape(-1, 3)
+    x = data["points"][12, 4]
+    tensors = np.zeros((len(points), 3, 3))
+    expected = group_filter_shell(x, points, data["gradient"].reshape(-1, 3), tensors,
+                                  weights.ravel(), heat_time=0.3)
+    splines = [lambda d, channel=i: heat_fiber_moments(np.cos(d), 0.3)[channel]
+               for i in range(3)]
+    raw = filter_at(x, data, weights, splines, np.pi + 1e-8)
+    with_mass = filter_at(x, data, weights, splines, np.pi + 1e-8, return_mass=True)
+    for actual, baseline in zip(with_mass[:6], raw):
+        np.testing.assert_allclose(actual, baseline, atol=1e-14)
+    np.testing.assert_allclose(with_mass[6], expected["kernel_mass"], atol=1e-14)
+
+
 def test_discrete_filter_derivative_commutators_converge():
     r"""Check \(\mathcal F_1\nabla_hf-\nabla_h\mathcal F_0f\),
     \(\mathcal F_0\operatorname{div}_hv-\operatorname{div}_h\mathcal F_1v\), and
