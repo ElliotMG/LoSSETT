@@ -26,6 +26,37 @@ Within `src`:
 ## Prerequisites
 Current distribution of python (Python 3) - built with `xarray` and `numpy`. See `pyproject.toml` for full list of requirements.
 
+## Periodic Cartesian horizontal filtering
+
+`lossett.calc.cartesian_filter` provides normalized discrete horizontal
+filters and equal-height, three-component velocity increments on a periodic
+Cartesian grid. `mollifier_kernel(shape, spacing, support_radius)` constructs
+the LES kernel H, with zero displacement at index `(0, 0)`.
+`matched_kernel(H)` computes the discrete periodic convolution G = H * H;
+the same-filter increment uses H, while the matched-filter increment uses G.
+`filter_horizontal(values, kernel)` filters the first two axes of scalar,
+vector or tensor arrays and preserves trailing component axes.
+
+`velocity_increments(velocity, origin)` returns all periodic displacement
+increments from one origin. `increment_moments(velocity, velocity_gradient,
+origin, kernel, density_log_gradient=...)` returns structure, vertical and
+mixed moments and the horizontal and vertical contributions to the
+reference-mass separation transfer. The gradient has shape `(nx, ny, 3, 3)`
+and index order `[velocity component, derivative direction]`; the
+log-density gradient is `d(log(rho_0))/dz` at the common height. Velocities
+and gradients must already be collocated, and vertical derivatives are still
+required even though the filter is horizontal. The returned transfer is
+the density-weighted separation-flux diagnostic, not the unweighted
+kernel-gradient diagnostic.
+
+`experiments/cartesian/monc_identity_pilot.py` is a two-origin diagnostic
+for MONC C-grid files. It interpolates velocity to the w grid, uses `rho`
+and `rhon` from the 1D reference file, and reports both native-grid and
+interpolated-grid continuity. The comparison uses spectral horizontal
+derivatives and three-point vertical derivatives, so its real-field
+residuals include interpolation, aliasing and discrete product-rule errors;
+it is not a native MONC conservation test.
+
 ## Spherical vector filtering
 
 `lossett.filtering.spherical_vector_filter.filter_vector_field_tangent_normal`
