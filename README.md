@@ -92,6 +92,13 @@ derivative accuracy.
 Both MONC diagnostics detect the velocity and reference time coordinates
 separately and promote input values to double precision for calculation.
 
+`experiments/cartesian/monc_resolution_control.py` samples a single fine
+MONC snapshot at several vertical spacings while retaining the same horizontal
+analysis grid and filter. It can retain the native horizontal grid or first
+project to a smaller periodic Fourier grid. The finest available derivative is
+a comparison reference, not a known exact derivative; float64 calculations
+cannot recover precision lost when the input was stored.
+
 ## Spherical vector filtering
 
 `lossett.filtering.spherical_vector_filter.filter_vector_field_tangent_normal`

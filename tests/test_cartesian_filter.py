@@ -168,3 +168,27 @@ def test_rejects_bad_kernel_and_out_of_bounds_origin():
         filter_horizontal(np.ones((4, 4)), np.ones((4, 4)))
     with pytest.raises(ValueError, match="origin"):
         velocity_increments(np.zeros((4, 4, 3)), (-1, 0))
+
+
+def test_matched_filter_is_separation_marginal_of_pairwise_stress():
+    rng = np.random.default_rng(814)
+    shape = (8, 8)
+    u = rng.normal(size=shape + (3,))
+    H = mollifier_kernel(shape, (1., 1.), 2.5)
+    G = matched_kernel(H)
+    separation_weight = np.empty(shape)
+    for r in np.ndindex(shape):
+        separation_weight[r] = np.sum(H * np.roll(H, tuple(-i for i in r), axis=(0, 1)))
+    np.testing.assert_allclose(separation_weight, G, atol=1e-16)
+
+    origin = (2, 1)
+    samples = np.roll(u, tuple(-i for i in origin), axis=(0, 1)).reshape(-1, 3)
+    delta = samples[:, None, :] - samples[None, :, :]
+    weights = H.ravel()
+    pair_stress = np.einsum("a,b,abi,abj->ij", weights, weights, delta, delta) / 2
+    U_H = filter_horizontal(u, H)
+    stress_H = filter_horizontal(u[..., :, None] * u[..., None, :], H) - U_H[..., :, None] * U_H[..., None, :]
+    np.testing.assert_allclose(pair_stress, stress_H[origin], atol=1e-14)
+    U_G = filter_horizontal(u, G)
+    stress_G = filter_horizontal(u[..., :, None] * u[..., None, :], G) - U_G[..., :, None] * U_G[..., None, :]
+    assert np.max(np.abs(pair_stress - stress_G[origin])) > 1e-3

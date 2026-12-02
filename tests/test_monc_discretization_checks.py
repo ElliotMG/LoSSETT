@@ -3,14 +3,15 @@ import pytest
 import xarray as xr
 
 from experiments.cartesian.monc_discretization_checks import (
-    _time_dimension, collocate, evaluate, load_monc, remove_nyquist, resize_horizontal, shift_face_to_center,
-    vertical_derivative,
+    _increment_transfer, _time_dimension, collocate, evaluate, horizontal_derivative, load_monc,
+    remove_nyquist, resize_horizontal, shift_face_to_center, vertical_derivative,
 )
 from experiments.cartesian.monc_vertical_reconstruction import (
     reconstruct_quadratic, reconstructed_flux_checks, transfer_comparison,
 )
 from experiments.cartesian.monc_transport_decomposition import decompose, held_out_predictions
-from lossett.calc.cartesian_filter import matched_kernel, mollifier_kernel
+from experiments.cartesian.monc_resolution_control import load_profiles, stencil
+from lossett.calc.cartesian_filter import filter_horizontal, matched_kernel, mollifier_kernel
 
 
 def test_time_dimension_supports_different_diagnostic_cadences():
@@ -51,6 +52,27 @@ def test_load_monc_handles_different_time_dimensions_and_single_precision(tmp_pa
     np.testing.assert_array_equal(heights, zn[1:8])
     np.testing.assert_allclose(native, 0)
     np.testing.assert_allclose(rho, 1)
+    profiles, densities, dz, grid_spacing, native_shape, height, native_chi, dtypes = load_profiles(
+        data_path, reference_path, 21600., 3.5, [1], 4
+    )
+    assert dz == 1.
+    assert grid_spacing == (2., 3.)
+    assert native_shape == (4, 4)
+    assert height == 3.5
+    assert dtypes["u"] == "float32"
+    np.testing.assert_allclose(stencil(profiles, 0, 1)[..., 0], 1)
+    np.testing.assert_allclose(stencil(densities, 0, 1), 1)
+    np.testing.assert_allclose(native_chi, 0)
+
+
+def test_resolution_stencil_uses_the_same_center_for_each_stride():
+    profiles = {offset: np.array([offset, offset**2]) for offset in range(-24, 25)}
+    for stride in (1, 2, 4, 8):
+        selected = stencil(profiles, 0, stride)
+        np.testing.assert_array_equal(selected[:, 0], np.arange(-3, 4) * stride)
+        np.testing.assert_array_equal(selected[3], profiles[0])
+    with pytest.raises(ValueError, match="positive"):
+        stencil(profiles, 0, 0)
 
 
 def test_fourier_face_shift_and_common_nyquist_policy():
@@ -206,3 +228,183 @@ def test_held_out_interpolation_detects_curvature_and_recovers_cubic():
     assert min(errors["2"]["rms_by_component_m_per_s"]) > 0.1
     assert max(errors["4"]["rms_by_component_m_per_s"]) < 1e-12
     assert max(errors["6"]["rms_by_component_m_per_s"]) < 1e-12
+
+
+def test_plane_spectral_flux_relations_retain_vertical_transport():
+    n = 32
+    spacing = 2 * np.pi / n
+    x, y = np.meshgrid(np.arange(n) * spacing, np.arange(n) * spacing, indexing="ij")
+
+    def field(z):
+        f, df = 1 + 0.4 * z + 0.3 * z**2, 0.4 + 0.6 * z
+        g, dg = 0.4 + 0.2 * z - 0.1 * z**2, 0.2 - 0.2 * z
+        phase = 2 * x + y + 0.3
+        return np.stack((df * np.sin(x) * np.sin(y) + dg * np.sin(phase),
+                         (1 + 0.2 * z) * np.cos(2 * x),
+                         -f * np.cos(x) * np.sin(y) - 2 * g * np.cos(phase)), axis=-1)
+
+    u = field(0.)
+    u[..., 2] += 0.8
+    a = 0.2
+    phase = 2 * x + y + 0.3
+    du = np.stack((0.6 * np.sin(x) * np.sin(y) - 0.2 * np.sin(phase),
+                   0.2 * np.cos(2 * x),
+                   -0.4 * np.cos(x) * np.sin(y) - 0.4 * np.cos(phase)), axis=-1) + a * u
+    h = -a
+    grad = np.stack((horizontal_derivative(u, 0, spacing, "spectral"),
+                     horizontal_derivative(u, 1, spacing, "spectral"), du), axis=-1)
+    np.testing.assert_allclose(np.trace(grad, axis1=-2, axis2=-1) + h * u[..., 2], 0, atol=1e-13)
+    nonlinear = np.einsum("...ij,...j->...i", grad, u)
+    H = mollifier_kernel((n, n), (spacing, spacing), 1.0)
+    G = matched_kernel(H)
+    U = filter_horizontal(u, H)
+    dU = filter_horizontal(du, H)
+    tau = filter_horizontal(u[..., :, None] * u[..., None, :], H) - U[..., :, None] * U[..., None, :]
+    dtau = filter_horizontal(du[..., :, None] * u[..., None, :] + u[..., :, None] * du[..., None, :], H)
+    dtau -= dU[..., :, None] * U[..., None, :] + U[..., :, None] * dU[..., None, :]
+    dA_z = (np.sum(U * dU, axis=-1) * U[..., 2] + np.sum(U**2, axis=-1) * dU[..., 2] / 2
+            + np.sum(dU * tau[..., :, 2] + U * dtau[..., :, 2], axis=-1))
+    A_z = np.sum(U**2, axis=-1) * U[..., 2] / 2 + np.sum(U * tau[..., :, 2], axis=-1)
+    u_G = filter_horizontal(u, G)
+    structure = filter_horizontal(np.sum(u**2, axis=-1), G) - 2 * np.sum(u * u_G, axis=-1) + np.sum(u**2, axis=-1)
+    dstructure = (filter_horizontal(2 * np.sum(u * du, axis=-1), G)
+                  - 2 * np.sum(du * u_G + u * filter_horizontal(du, G), axis=-1)
+                  + 2 * np.sum(u * du, axis=-1))
+    dB = (np.sum(u * du, axis=-1) * u[..., 2] + np.sum(u**2, axis=-1) * du[..., 2] / 2
+          - (du[..., 2] * structure + u[..., 2] * dstructure) / 4)
+    B = np.sum(u**2, axis=-1) * u[..., 2] / 2 - u[..., 2] * structure / 4
+    uhat = np.fft.fft2(u, axes=(0, 1)) / n**2
+    nhat = np.fft.fft2(nonlinear, axes=(0, 1)) / n**2
+    transfer = -np.real(np.sum(np.conj(uhat) * nhat, axis=-1))
+    spectral = -np.sum(np.fft.fft2(G).real * transfer)
+    D = np.sum(_increment_transfer(u, grad, h, G), axis=-1)
+    pi = -np.einsum("...ij,...ij->...", tau, filter_horizontal(grad, H))
+    assert abs(np.mean(dB + h * B)) > 1e-5
+    assert np.mean(D) == pytest.approx(spectral - np.mean(dB + h * B), abs=1e-13)
+    assert np.mean(pi) == pytest.approx(spectral - np.mean(dA_z + h * A_z), abs=1e-13)
+
+
+@pytest.mark.parametrize("h", [0., -0.2])
+def test_three_energy_budgets_partition_increment_transfer(h):
+    n = 32
+    spacing = 2 * np.pi / n
+    x, y = np.meshgrid(np.arange(n) * spacing, np.arange(n) * spacing, indexing="ij")
+    fprime, fsecond, mean_w = 0.4, 0.6, 0.3
+    u = np.stack(((fprime + h) * np.sin(x) * np.sin(y),
+                  0.3 * np.cos(2 * x),
+                  -np.cos(x) * np.sin(y) + mean_w), axis=-1)
+    dz_u = np.stack(((fsecond + h * fprime) * np.sin(x) * np.sin(y),
+                     0.1 * np.cos(2 * x),
+                     -fprime * np.cos(x) * np.sin(y) - h * mean_w), axis=-1)
+    grad = np.stack((horizontal_derivative(u, 0, spacing, "spectral"),
+                     horizontal_derivative(u, 1, spacing, "spectral"), dz_u), axis=-1)
+    np.testing.assert_allclose(np.trace(grad, axis1=-2, axis2=-1) + h * u[..., 2], 0, atol=1e-13)
+    G = mollifier_kernel((n, n), (spacing, spacing), 1.)
+    F = lambda value: filter_horizontal(value, G)
+    U, grad_U = F(u), F(grad)
+    v, grad_v = u - U, grad - grad_U
+    outer = u[..., :, None] * u[..., None, :]
+    raw_second = F(outer)
+    tau = raw_second - U[..., :, None] * U[..., None, :]
+    dz_U = grad_U[..., :, 2]
+    dz_second = F(dz_u[..., :, None] * u[..., None, :] + u[..., :, None] * dz_u[..., None, :])
+    dz_tau = dz_second - dz_U[..., :, None] * U[..., None, :] - U[..., :, None] * dz_U[..., None, :]
+    div_tau = (
+        horizontal_derivative(tau[..., :, 0], 0, spacing, "spectral")
+        + horizontal_derivative(tau[..., :, 1], 1, spacing, "spectral")
+        + dz_tau[..., :, 2] + h * tau[..., :, 2]
+    )
+    pi = -np.einsum("...ij,...ij->...", tau, grad_U)
+    transfer = (np.sum(v * div_tau, axis=-1)
+                - np.einsum("...i,...j,...ij->...", v, v, grad_U))
+
+    norm2 = np.sum(u**2, axis=-1)
+    dot = np.sum(u * dz_u, axis=-1)
+    raw_norm2 = F(norm2)
+    M = (F(u * norm2[..., None]) - U * raw_norm2[..., None]
+         - 2 * np.einsum("...ij,...j->...i", raw_second, U)
+         + 2 * U * np.sum(U**2, axis=-1)[..., None])
+    dz_Mz = (F(dz_u[..., 2] * norm2 + 2 * u[..., 2] * dot)
+             - dz_U[..., 2] * raw_norm2 - U[..., 2] * F(2 * dot)
+             - 2 * np.sum(dz_second[..., 2, :] * U + raw_second[..., 2, :] * dz_U, axis=-1)
+             + 2 * dz_U[..., 2] * np.sum(U**2, axis=-1)
+             + 4 * U[..., 2] * np.sum(U * dz_U, axis=-1))
+    div_M = (horizontal_derivative(M[..., 0], 0, spacing, "spectral")
+             + horizontal_derivative(M[..., 1], 1, spacing, "spectral")
+             + dz_Mz + h * M[..., 2])
+    tau_trace = np.trace(tau, axis1=-2, axis2=-1)
+    dz_trace = np.trace(dz_tau, axis1=-2, axis2=-1)
+    B = -M + v * tau_trace[..., None]
+    dz_Bz = -dz_Mz + (dz_u[..., 2] - dz_U[..., 2]) * tau_trace + v[..., 2] * dz_trace
+    div_B = (horizontal_derivative(B[..., 0], 0, spacing, "spectral")
+             + horizontal_derivative(B[..., 1], 1, spacing, "spectral")
+             + dz_Bz + h * B[..., 2])
+
+    D = np.sum(_increment_transfer(u, grad, h, G), axis=-1)
+    np.testing.assert_allclose(D, (pi + transfer) / 2 + div_B / 4, atol=3e-13)
+    if h:
+        assert np.max(np.abs(h * np.sum(v * tau[..., :, 2], axis=-1))) > 1e-4
+
+    alpha = 0.37
+    force = alpha * u + np.einsum("...ij,...j->...i", grad, u)
+    force_U = F(force)
+    energy = norm2 / 2
+    energy_flux = F(energy[..., None] * u)
+    dz_energy_flux_z = F(dot * u[..., 2] + energy * dz_u[..., 2])
+    div_energy_flux = (
+        horizontal_derivative(energy_flux[..., 0], 0, spacing, "spectral")
+        + horizontal_derivative(energy_flux[..., 1], 1, spacing, "spectral")
+        + dz_energy_flux_z + h * energy_flux[..., 2]
+    )
+    np.testing.assert_allclose(alpha * F(norm2) + div_energy_flux,
+                               F(np.sum(u * force, axis=-1)), atol=3e-13)
+    grad_resolved_energy = np.einsum("...i,...ij->...j", U, grad_U)
+    resolved_lhs = (alpha * np.sum(U**2, axis=-1) + np.sum(U * grad_resolved_energy, axis=-1)
+                    - pi + np.sum(U * div_tau, axis=-1))
+    np.testing.assert_allclose(resolved_lhs, -pi + np.sum(U * force_U, axis=-1), atol=3e-13)
+    k = tau_trace / 2
+    residual_energy = np.sum(v**2, axis=-1) / 2
+    grad_k = np.stack((horizontal_derivative(k, 0, spacing, "spectral"),
+                       horizontal_derivative(k, 1, spacing, "spectral"), dz_trace / 2), axis=-1)
+    grad_residual = np.einsum("...i,...ij->...j", v, grad_v)
+    sgs_force = F(np.sum(u * force, axis=-1)) - np.sum(U * force_U, axis=-1)
+    residual_force = np.sum(v * (force - force_U), axis=-1)
+    lhs_k = 2 * alpha * k + np.sum(U * grad_k, axis=-1)
+    lhs_residual = 2 * alpha * residual_energy + np.sum(U * grad_residual, axis=-1)
+    np.testing.assert_allclose(lhs_k, pi - div_M / 2 + sgs_force, atol=3e-13)
+    np.testing.assert_allclose(lhs_residual,
+                               transfer - np.sum(v * grad_residual, axis=-1) + residual_force,
+                               atol=3e-13)
+    increment_energy = (k + residual_energy) / 2
+    grad_increment = (grad_k + grad_residual) / 2
+    lhs_increment = 2 * alpha * increment_energy + np.sum(u * grad_increment, axis=-1)
+    np.testing.assert_allclose(lhs_increment, D + (sgs_force + residual_force) / 2, atol=3e-13)
+
+    offsets = np.argwhere(G > 0)
+    weights = G[tuple(offsets.T)]
+    for origin in ((0, 0), (5, 7), (15, 21)):
+        points = (offsets + origin) % n
+        indices = tuple(points.T)
+        values, gradients, forces = u[indices], grad[indices], force[indices]
+        delta = values[None, :, :] - values[:, None, :]
+        delta_force = forces[None, :, :] - forces[:, None, :]
+        pair_gradient = gradients[None, :, :, :] + gradients[:, None, :, :]
+        pair_mean = (values[None, :, :] + values[:, None, :]) / 2
+        pair_energy = np.einsum("a,b,abi,abi->", weights, weights, delta, delta) / 4
+        pair_force = np.einsum("a,b,abi,abi->", weights, weights, delta, delta_force) / 2
+        pair_flux = np.einsum("a,b,abj,abi,abi->j", weights, weights, pair_mean, delta, delta) / 4
+        pair_transfer = -np.einsum(
+            "a,b,abi,abj,abij->", weights, weights, delta, delta, pair_gradient
+        ) / 4
+        endpoint_transfer = -np.einsum(
+            "a,b,abi,abj,bij->", weights, weights, delta, delta, gradients
+        ) / 2
+        endpoint_flux = np.einsum(
+            "a,b,aj,abi,abi->j", weights, weights, values, delta, delta
+        ) / 4
+        np.testing.assert_allclose(pair_energy, k[origin], atol=2e-14)
+        np.testing.assert_allclose(pair_force, sgs_force[origin], atol=2e-14)
+        np.testing.assert_allclose(pair_flux, (U * k[..., None] + M / 4)[origin], atol=2e-14)
+        np.testing.assert_allclose(pair_transfer, (pi - div_M / 4)[origin], atol=2e-13)
+        np.testing.assert_allclose(endpoint_transfer, pair_transfer, atol=2e-14)
+        np.testing.assert_allclose(endpoint_flux, pair_flux, atol=2e-14)
