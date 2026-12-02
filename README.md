@@ -57,6 +57,41 @@ derivatives and three-point vertical derivatives, so its real-field
 residuals include interpolation, aliasing and discrete product-rule errors;
 it is not a native MONC conservation test.
 
+`experiments/cartesian/monc_discretization_checks.py` compares native
+continuity with scalar-grid collocation, Fourier shifts, horizontal and
+vertical derivative stencils, and threefold horizontal padding. It requires
+SciPy in addition to the package dependencies. All comparisons retain the
+same original non-Nyquist Fourier modes, and the padded kernel is a
+trigonometric interpolation of the discrete H kernel, preserving its
+response on those modes. Results include both full-identity residuals and
+product-rule-differentiated flux residuals; the latter are algebraic checks,
+not independent accuracy estimates for the reconstructed velocity.
+
+`experiments/cartesian/monc_vertical_reconstruction.py` uses the same MONC
+snapshot and threefold horizontal padding to reconstruct a quadratic velocity
+profile through the central three collocated levels. It checks convergence of
+centered differences of the reconstructed vertical flux against an explicit
+product-rule derivative, and compares `D_G^rho` with both `Pi_H` and `Pi_G`
+using `G = H * H`. Its convergence check validates calculations on the
+reconstruction, not the physical accuracy of that reconstruction. The
+diagnostic accepts `--velocity-file`, `--reference-file`, and a new
+`--output-dir`, with optional `--time`, `--height`, and `--support-radius`.
+
+`experiments/cartesian/monc_transport_decomposition.py` separates the
+matched `D_G^rho - Pi_H` difference into the full product-rule flux
+divergence and the explicit reference-anelastic continuity contribution.
+The full divergence includes a horizontal commutator-flux divergence
+evaluated directly as an endpoint expression; it is not an extra
+non-divergence term. The script compares 3-, 5-, and 7-level local polynomial derivatives
+and face-average or Fourier-shift collocation, repeats the baseline in a
+frame moving with the mean horizontal velocity, and reports held-out
+velocity interpolation errors at three nearby levels. The
+transport/continuity partition depends on the chosen identity and frame,
+and algebraic closure and held-out interpolation errors do not establish
+derivative accuracy.
+Both MONC diagnostics detect the velocity and reference time coordinates
+separately and promote input values to double precision for calculation.
+
 ## Spherical vector filtering
 
 `lossett.filtering.spherical_vector_filter.filter_vector_field_tangent_normal`
