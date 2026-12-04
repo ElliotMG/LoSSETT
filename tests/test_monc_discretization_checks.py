@@ -4,7 +4,7 @@ import xarray as xr
 
 from experiments.cartesian.monc_discretization_checks import (
     _increment_transfer, _time_dimension, collocate, evaluate, horizontal_derivative, load_monc,
-    remove_nyquist, resize_horizontal, shift_face_to_center, vertical_derivative,
+    plot_context, remove_nyquist, resize_horizontal, shift_face_to_center, vertical_derivative,
 )
 from experiments.cartesian.monc_vertical_reconstruction import (
     reconstruct_quadratic, reconstructed_flux_checks, transfer_comparison,
@@ -20,6 +20,16 @@ from experiments.cartesian.monc_compatible_identity import (
 from experiments.cartesian.monc_commutator_flux_check import commutator_flux_divergence
 from experiments.cartesian.monc_three_budget_partition import partition_checks
 from lossett.calc.cartesian_filter import filter_horizontal, increment_moments, matched_kernel, mollifier_kernel
+
+
+@pytest.mark.parametrize("support_key", ["filter_support_radius_m", "H_support_radius_m"])
+def test_plot_context_identifies_snapshot_and_filter(support_key):
+    summary = {"velocity_file": "/archive/Smag_simple_dx100_dz040/snapshot.nc", "time_s": 18000.,
+               "height_m": 980., "horizontal_spacing_m": [100., 100.], support_key: 800.}
+    label = plot_context(summary)
+    for text in ("MONC Smag_simple_dx100_dz040", "t = 18000 s", "z = 980 m",
+                 "H support = 800 m", "grid = 100 x 100 m"):
+        assert text in label
 
 
 def test_centered_third_moment_matches_direct_increment_average():

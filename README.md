@@ -387,6 +387,49 @@ Values are per unit mass and positive transfer is downscale. The horizontal
 calculation is independent of the reference-density profile, whereas the
 anelastic vertical reconstruction includes its derivative. Pressure
 surfaces that differ from fixed-radius shells remain an approximation.
+
+### Paired compact-transfer output
+
+`lossett.calc.transfer_output.paired_transfer_dataset` packages already
+computed, paired compact-mollifier increment and LES maps in an xarray
+dataset. It accepts a single time, pressure level and angular mollifier
+parameter, with `values` ordered as `(formulation, latitude, longitude,
+component)` and `kernel_mass` as `(formulation, latitude, longitude)`.
+The formulation order is increment then LES; components must start with
+`total`. The input arrays and their setup metadata are supplied by the
+calculation; this function does not calculate the transfers or infer the
+setup. The setup must include nonempty `diagnostic`, `normalization`,
+`velocity_source`, and `calculation_provenance` attributes; record other
+relevant settings explicitly rather than inventing missing provenance.
+
+`transfer` and `kernel_mass` have named time, pressure, mollifier-scale,
+formulation, latitude and longitude coordinates; `transfer` also has a
+component coordinate. Component names describe the respective formulation
+and do not imply termwise equivalence between the two decompositions.
+The auxiliary coordinates contain the reference shell radius `R`, the
+angular group-mollifier parameter `s`, `mollifier_length_m = R*s`,
+`g_support_radius_m = 4*R*s`, and `h_support_radius_m = 2*R*s`.
+The supported range is `0 < s < pi/4`, so the G support has not saturated
+at the antipode. `R*s` is a dimensionalized kernel parameter, not a Fourier
+wavelength or an equivalent Gaussian width. Each physical scale has an
+explicit definition and units.
+
+`write_transfer_dataset(dataset, path)` writes a new `.nc` file or chunked
+Zarr v2 store and refuses to replace an existing target. NetCDF transfer and
+kernel-mass arrays use lossless compression. These paired-map outputs are
+separate from, and do not change the existing schema of, the shell and
+vertical Zarr workflows above.
+
+`python -m tools.convert_dyamond_benchmark MAP.npz METRICS.json --output
+MAP.nc MAP.zarr` converts the completed, total-only DYAMOND 1 September
+200 hPa, 1000 km-support full-map benchmarks. It checks the original map,
+metrics and input-grid coordinates, records the three-level reference
+pressure, density and radius profiles, carries available input provenance,
+and reopens each output to verify the complete dataset. Its setup is
+reconstructed from the benchmark workflow: the exact calculation revision
+was not saved by the original files and is explicitly identified as
+unrecorded. It does not convert other snapshots, support scales or the
+monthly decomposed maps.
 The coherent LES tensor filter is still a reference API, not part of this CLI.
 Pass `--decomposition` to every shell command to save the additional
 moments and reconstruct `horizontal_isotropic`, `horizontal_deviatoric`,

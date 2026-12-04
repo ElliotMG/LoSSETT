@@ -15,6 +15,16 @@ from lossett.calc.cartesian_filter import filter_horizontal, increment_moments, 
 from experiments.cartesian.monc_identity_pilot import _horizontal_derivative, _native_continuity
 
 
+def plot_context(summary):
+    simulation = Path(summary["velocity_file"]).parent.name
+    dx, dy = summary["horizontal_spacing_m"]
+    support = (summary["filter_support_radius_m"] if "filter_support_radius_m" in summary
+               else summary["H_support_radius_m"])
+    return (f"MONC {simulation} | t = {summary['time_s']:g} s | z = {summary['height_m']:g} m | "
+            f"H support = {support:g} m | "
+            f"grid = {dx:g} x {dy:g} m")
+
+
 def remove_nyquist(values):
     """Remove ambiguous even-grid Nyquist modes along the first two axes."""
     spectrum = np.fft.fft2(values, axes=(0, 1))

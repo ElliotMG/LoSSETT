@@ -12,7 +12,7 @@ import numpy as np
 from experiments.cartesian.monc_compatible_identity import centered_third_moment, local_velocity_at_offset
 from experiments.cartesian.monc_compatible_reconstruction import compatible_levels, reconstruct_center
 from experiments.cartesian.monc_discretization_checks import (
-    _increment_transfer, _rms, collocate, horizontal_derivative, load_monc_staggered,
+    _increment_transfer, _rms, collocate, horizontal_derivative, load_monc_staggered, plot_context,
     remove_nyquist, resize_horizontal,
 )
 from lossett.calc.cartesian_filter import (
@@ -280,7 +280,8 @@ def save_orientation_plots(summary, fields, output):
             ax.set_xlabel("y (km)")
         for ax in axes[:, 0]:
             ax.set_ylabel("x (km)")
-        fig.suptitle(title + "\nPadded grid; individual colour scales; undefined factors masked")
+        fig.suptitle(plot_context(summary) + "\n" + title
+                     + "\nPadded grid; individual colour scales; undefined factors masked")
         fig.savefig(output / f"{filename}.png", dpi=180)
         fig.savefig(output / f"{filename}.pdf")
         plt.close(fig)
@@ -316,7 +317,7 @@ def save_four_part_plots(summary, fields, output):
     for ax in axes[-1, :]:
         ax.set_xlabel("y (km)")
     fig.suptitle(
-        "Four-part matched transfers; individual colour scales\n"
+        plot_context(summary) + "\nFour-part matched transfers; individual colour scales\n"
         r"$\tau_{ij}=s_H(u_i,u_j),\quad (U,V,W)=(u^r,v^r,w^r)$"
     )
     fig.savefig(output / "four_part_maps.png", dpi=180)
@@ -338,7 +339,7 @@ def save_four_part_plots(summary, fields, output):
         ax.grid(alpha=0.3)
         ax.legend(ncol=3, fontsize=8)
     axes[-1].set_xlabel("x (km)")
-    fig.suptitle(f"Four-part transfer transect at y = {y_index * dy / 1000:g} km")
+    fig.suptitle(plot_context(summary) + f"\nFour-part transfer transect at y = {y_index * dy / 1000:g} km")
     fig.savefig(output / "four_part_transect.png", dpi=180)
     fig.savefig(output / "four_part_transect.pdf")
     plt.close(fig)

@@ -13,7 +13,7 @@ from experiments.cartesian.monc_compatible_reconstruction import (
     compatible_levels, reconstruct_center,
 )
 from experiments.cartesian.monc_discretization_checks import (
-    _filtered_state, _rms, collocate, evaluate, horizontal_derivative, load_monc_staggered,
+    _filtered_state, _rms, collocate, evaluate, horizontal_derivative, load_monc_staggered, plot_context,
     remove_nyquist, resize_horizontal, vertical_derivative,
 )
 from lossett.calc.cartesian_filter import filter_horizontal, matched_kernel, mollifier_kernel
@@ -240,7 +240,8 @@ def save_plots(summary, fields, output):
         ax.set_xlabel("y (km)")
     for ax in axes[:, 0]:
         ax.set_ylabel("x (km)")
-    fig.suptitle("Matched identity: finest local vertical difference; individual colour scales")
+    fig.suptitle(plot_context(summary) + "\nMatched identity: finest local vertical difference; "
+                 "individual colour scales")
     fig.savefig(output / "full_identity_maps.png", dpi=180)
     fig.savefig(output / "full_identity_maps.pdf")
     plt.close(fig)
@@ -266,7 +267,7 @@ def save_plots(summary, fields, output):
         ax.set_xlabel("y (km)")
     for ax in axes[:, 0]:
         ax.set_ylabel("x (km)")
-    fig.suptitle("Flux-divergence components; individual colour scales")
+    fig.suptitle(plot_context(summary) + "\nFlux-divergence components; individual colour scales")
     fig.savefig(output / "flux_component_maps.png", dpi=180)
     fig.savefig(output / "flux_component_maps.pdf")
     plt.close(fig)
@@ -298,7 +299,8 @@ def save_plots(summary, fields, output):
         ax.set_xlabel("y (km)")
     for ax in axes[:, 0]:
         ax.set_ylabel("x (km)")
-    fig.suptitle(split_identity + "\n" + r"$M_{G,j}=s_G(u_j,u_i,u_i)$; individual colour scales")
+    fig.suptitle(plot_context(summary) + "\n" + split_identity + "\n"
+                 + r"$M_{G,j}=s_G(u_j,u_i,u_i)$; individual colour scales")
     fig.savefig(output / "third_moment_flux_maps.png", dpi=180)
     fig.savefig(output / "third_moment_flux_maps.pdf")
     plt.close(fig)
@@ -326,7 +328,7 @@ def save_plots(summary, fields, output):
         ax.legend(ncol=2, fontsize=8)
     axes[-1].set_xlabel("x (km)")
     y_km = y_index * summary["horizontal_spacing_m"][1] / 1000
-    fig.suptitle(f"Transect at y = {y_km:g} km, through the peak transfer difference")
+    fig.suptitle(plot_context(summary) + f"\nTransect at y = {y_km:g} km, through the peak transfer difference")
     fig.savefig(output / "identity_transect.png", dpi=180)
     fig.savefig(output / "identity_transect.pdf")
     plt.close(fig)
@@ -355,7 +357,8 @@ def save_plots(summary, fields, output):
         ax.grid(alpha=0.3)
         ax.legend(ncol=2, fontsize=8)
     axes[-1].set_xlabel("x (km)")
-    fig.suptitle(split_identity + f"\nCentred third moment: transect at y = {y_km:g} km")
+    fig.suptitle(plot_context(summary) + "\n" + split_identity
+                 + f"\nCentred third moment: transect at y = {y_km:g} km")
     fig.savefig(output / "third_moment_flux_transect.png", dpi=180)
     fig.savefig(output / "third_moment_flux_transect.pdf")
     plt.close(fig)
@@ -367,6 +370,7 @@ def save_plots(summary, fields, output):
                   "o-", label=name)
     ax.set_xlabel("Vertical half-step within local reconstruction (m)")
     ax.set_ylabel(r"Corrected residual RMS (m$^2$ s$^{-3}$)")
+    ax.set_title(plot_context(summary))
     ax.grid(which="both", alpha=0.3)
     ax.legend()
     fig.savefig(output / "identity_step_convergence.png", dpi=180)
