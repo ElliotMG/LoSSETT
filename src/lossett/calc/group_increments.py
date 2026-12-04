@@ -77,6 +77,16 @@ def latlon_shell_fields(latitude, longitude, eastward, northward, radial, *, rad
     return normal, velocity, grad, gradw
 
 
+def full_velocity_gradient(normal, velocity, horizontal_gradient, radial_scalar_gradient, radial_derivative, radius):
+    """Reconstruct the full Cartesian Jacobian from intrinsic shell and radial derivatives."""
+    projector = np.eye(3) - normal[..., :, None] * normal[..., None, :]
+    radial = np.sum(velocity * normal, axis=-1)
+    tangential = velocity - radial[..., None] * normal
+    return (horizontal_gradient + radial[..., None, None] * projector / radius
+            + normal[..., :, None] * (radial_scalar_gradient - tangential / radius)[..., None, :]
+            + radial_derivative[..., :, None] * normal[..., None, :])
+
+
 def hydrostatic_radius(pressure, reference_density, gravity, initial_radius):
     """Integrate dp/da=-rho*g along an ordered reference pressure profile."""
     pressure = np.asarray(pressure, dtype=float)

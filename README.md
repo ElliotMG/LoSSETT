@@ -214,6 +214,36 @@ LES stress contraction into four radial-horizontal parts. Supply the full
 three-dimensional covariant filtered-velocity gradient, including radial
 and curvature terms; the shell-only intrinsic gradient is not sufficient.
 
+`lossett.calc.compute_group_les` provides an all-pairs **reference** workflow
+for filtering complete global shells and computing that gradient and the
+four LES parts. It also writes the magnitude, anisotropy and relative-angle
+factors from `les_transfer_orientation`. Undefined factors are NaN; angles
+can be ill-conditioned when the corresponding magnitudes are very small.
+The output includes the filtered velocity, stress, full Cartesian gradient,
+raw kernel mass, total transfer, components and orientation factors.
+This dense implementation is expensive and is not an optimized production
+workflow.
+
+The CLI accepts the same velocity and global-grid conventions described
+below for the increment workflow. At least three ordered levels are needed:
+
+```bash
+python -m lossett.calc.compute_group_les \
+  --velocity-file velocity.nc --output les.zarr --time-index 0 \
+  --level-dim height --coordinate-type height --coordinate-unit m \
+  --radii 6371000 6372000 6373000 --mollifier-scale 0.1
+```
+
+For pressure, use `--coordinate-type pressure --coordinate-unit Pa` or
+`hPa`, with `--density` and `--gravity`; the supplied `--radii` must match
+the trapezoidally integrated reference hydrostatic profile on the selected
+levels. `--levels` optionally selects levels in the input coordinate units.
+The same angular filter parameter is used at every level. The output treats
+pressure surfaces as reference-radius shells; it does not correct for their
+slopes. Horizontal and radial derivatives are finite differences, and their
+accuracy, the quadrature and the physical continuity assumption require
+independent checks. The output does not overwrite existing files.
+
 For the coherent group increment diagnostic, pass `decomposition=True` to
 `group_increment_shell` or `group_increment_grid`. The optional output
 splits the horizontal transfer into isotropic, deviatoric and mixed parts

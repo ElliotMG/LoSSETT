@@ -17,19 +17,9 @@ import xarray as xr
 
 from lossett.calc.compute_group_increments import _solid_angles
 from lossett.calc.group_filter import group_filter_shell
-from lossett.calc.group_increments import _transport, hydrostatic_radius, latlon_shell_fields
+from lossett.calc.group_increments import _transport, full_velocity_gradient, hydrostatic_radius, latlon_shell_fields
 from lossett.filtering.group_kernels import _heat_weight, heat_fiber_moments
 from tools.benchmark_real_fields import heat_time_for_increment_support, standard_atmosphere
-
-
-def full_velocity_gradient(normal, velocity, horizontal_gradient, radial_scalar_gradient, radial_derivative, radius):
-    """Reconstruct the Cartesian Jacobian from spherical horizontal and radial derivatives."""
-    projector = np.eye(3) - normal[..., :, None] * normal[..., None, :]
-    radial = np.sum(velocity * normal, axis=-1)
-    tangential = velocity - radial[..., None] * normal
-    return (horizontal_gradient + radial[..., None, None] * projector / radius
-            + normal[..., :, None] * (radial_scalar_gradient - tangential / radius)[..., None, :]
-            + radial_derivative[..., :, None] * normal[..., None, :])
 
 
 def explicit_increment_tendency(origin, targets, velocity, nonlinear, weights, ux, nx, time, *, fibers=256):
