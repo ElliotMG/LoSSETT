@@ -13,6 +13,7 @@ from lossett.calc.group_increments import (
     hydrostatic_radius,
     latlon_shell_fields,
     reconstruct_group_vertical,
+    reconstruct_group_vertical_decomposition,
 )
 
 
@@ -51,7 +52,7 @@ def shell_dataset(
     ds, *, time_index, level_index, level_dim, coordinate_type, coordinate_unit,
     radius, heat_time=None, mollifier_scale=None, atmosphere="deep",
     quadrature_tolerance=0.01, cache_longitude_moments=False, compact_support=False, pair_backend="numpy",
-    allow_underresolved_support=False, normalization="none",
+    allow_underresolved_support=False, normalization="none", decomposition=False,
 ):
     """Calculate and package one shell; velocities are east/north/radial in m/s."""
     valid_units = {"height": {"m": 1.0}, "pressure": {"Pa": 1.0, "hPa": 100.0}}
@@ -110,6 +111,7 @@ def shell_dataset(
         mollifier_scale=mollifier_scale, atmosphere=atmosphere,
         quadrature_tolerance=quadrature_tolerance, cache_longitude_moments=cache_longitude_moments,
         compact_support=compact_support, pair_backend=pair_backend, normalization=normalization,
+        decomposition=decomposition,
     )
     coordinate = float(selected[level_dim].values) * valid_units[coordinate_type][coordinate_unit]
     if not np.isfinite(coordinate) or (coordinate_type == "pressure" and coordinate <= 0):
@@ -133,6 +135,7 @@ def shell_dataset(
             "quadrature_tolerance": float(quadrature_tolerance),
             "allow_underresolved_support": bool(allow_underresolved_support),
             "normalization": normalization,
+            "decomposition": decomposition,
             "time_value": str(selected.time.values),
         },
     )
@@ -143,6 +146,15 @@ def shell_dataset(
         "mixed_moment": "m2 s-2", "kernel_mass": "1", "direction": "1", "velocity": "m s-1",
     }.items():
         out[name].attrs["units"] = unit
+    for name in ("horizontal_isotropic", "horizontal_deviatoric", "horizontal_mixed"):
+        if name in out:
+            out[name].attrs["units"] = "m2 s-3"
+    for name in ("structure_horizontal", "structure_vertical"):
+        if name in out:
+            out[name].attrs["units"] = "m2 s-2"
+    for name in ("vertical_flux_normal", "vertical_flux_mixed"):
+        if name in out:
+            out[name].attrs["units"] = "m3 s-3"
     out.latitude.attrs["units"] = "degrees_north"
     out.longitude.attrs["units"] = "degrees_east"
     return out
@@ -153,6 +165,19 @@ def vertical_dataset(shells, *, fluid, reference_density=None, gravity=None):
     if len(shells) < 3:
         raise ValueError("at least three shell outputs are required")
     first = shells[0]
+    split_names = (
+        "horizontal_isotropic", "horizontal_deviatoric", "horizontal_mixed",
+        "structure_horizontal", "structure_vertical", "vertical_flux_normal", "vertical_flux_mixed",
+    )
+    split_present = [tuple(name in shell for name in split_names) for shell in shells]
+    if any(any(present) and not all(present) for present in split_present):
+        raise ValueError("shell decomposition fields are incomplete")
+    for shell, present in zip(shells, split_present):
+        if "decomposition" in shell.attrs and shell.attrs["decomposition"] != all(present):
+            raise ValueError("shell decomposition metadata do not match its fields")
+    if any(present != split_present[0] for present in split_present[1:]):
+        raise ValueError("shell decomposition fields do not match")
+    decomposition = all(split_present[0])
     normalization = first.attrs.get("normalization", "none")
     if normalization not in ("none", "row"):
         raise ValueError("invalid shell normalization metadata")
@@ -210,8 +235,13 @@ def vertical_dataset(shells, *, fluid, reference_density=None, gravity=None):
             )
     fields = {name: np.stack([s[name].values for s in shells]) for name in
               ("velocity", "structure", "vertical_flux", "mixed_moment", "horizontal")}
+    if decomposition:
+        fields.update({name: np.stack([s[name].values for s in shells]) for name in split_names})
     nlat, nlon = first.sizes["latitude"], first.sizes["longitude"]
     vertical = np.empty((len(shells), nlat, nlon))
+    if decomposition:
+        normal = np.empty_like(vertical)
+        mixed = np.empty_like(vertical)
     for i in range(nlat):
         for j in range(nlon):
             vertical[:, i, j] = reconstruct_group_vertical(
@@ -221,8 +251,20 @@ def vertical_dataset(shells, *, fluid, reference_density=None, gravity=None):
                 fluid=fluid, atmosphere=first.attrs["atmosphere"],
                 reference_density=rho, gravity=gravity,
             )
+            if decomposition:
+                parts = reconstruct_group_vertical_decomposition(
+                    coord, radius, first.direction.values[i, j], fields["velocity"][:, i, j],
+                    fields["structure_horizontal"][:, i, j], fields["structure_vertical"][:, i, j],
+                    fields["vertical_flux_normal"][:, i, j], fields["vertical_flux_mixed"][:, i, j],
+                    fields["mixed_moment"][:, i, j], coordinate_type=coordinate_type,
+                    fluid=fluid, atmosphere=first.attrs["atmosphere"],
+                    reference_density=rho, gravity=gravity,
+                )
+                normal[:, i, j] = parts["vertical_normal"]
+                mixed[:, i, j] = parts["vertical_mixed"]
     attrs = dict(first.attrs)
     attrs["normalization"] = normalization
+    attrs["decomposition"] = decomposition
     attrs.pop("coordinate_value")
     attrs.pop("radius_m")
     attrs.pop("velocity_source", None)
@@ -241,6 +283,14 @@ def vertical_dataset(shells, *, fluid, reference_density=None, gravity=None):
         coords={"level": coord, "latitude": first.latitude.values, "longitude": first.longitude.values},
         attrs=attrs,
     )
+    if decomposition:
+        dims = ("level", "latitude", "longitude")
+        out["horizontal_isotropic"] = (dims, fields["horizontal_isotropic"])
+        out["horizontal_deviatoric"] = (dims, fields["horizontal_deviatoric"])
+        out["horizontal_mixed"] = (dims, fields["horizontal_mixed"])
+        out["vertical_normal"] = (dims, normal)
+        out["vertical_mixed"] = (dims, mixed)
+        out["mixed"] = (dims, fields["horizontal_mixed"] + mixed)
     if rho is not None:
         out["reference_density"] = (("level",), rho)
         out.reference_density.attrs["units"] = "kg m-3"
@@ -248,6 +298,10 @@ def vertical_dataset(shells, *, fluid, reference_density=None, gravity=None):
     out.radius.attrs["units"] = "m"
     for name in ("horizontal", "vertical", "total"):
         out[name].attrs["units"] = "m2 s-3"
+    if decomposition:
+        for name in ("horizontal_isotropic", "horizontal_deviatoric", "horizontal_mixed",
+                     "vertical_normal", "vertical_mixed", "mixed"):
+            out[name].attrs["units"] = "m2 s-3"
     return out
 
 
@@ -281,6 +335,8 @@ def main(argv=None):
                        help="restrict matched-mollifier targets to its exact compact support")
     shell.add_argument("--pair-backend", choices=("numpy", "numba"), default="numpy",
                        help="pairwise accumulation backend")
+    shell.add_argument("--decomposition", action="store_true",
+                       help="save four-part reconstruction moments (NumPy backend only)")
     vertical = sub.add_parser("vertical", help="reconstruct from at least three ordered shell stores")
     vertical.add_argument("--shells", nargs="+", required=True)
     vertical.add_argument("--output", required=True)
@@ -323,6 +379,7 @@ def main(argv=None):
                 pair_backend=args.pair_backend,
                 allow_underresolved_support=args.allow_underresolved_support,
                 normalization=args.normalization,
+                decomposition=args.decomposition,
             )
             out.attrs["velocity_source"] = str(Path(args.velocity_file).resolve())
             if hydrostatic_metadata is not None:

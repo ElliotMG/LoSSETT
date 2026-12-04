@@ -131,7 +131,7 @@ def test_shell_and_vertical_zarr_workflow(tmp_path):
             "shell", "--velocity-file", str(source), "--output", str(store), "--time-index", "0",
             "--level-index", str(level), "--coordinate-type", "pressure", "--coordinate-unit", "hPa",
             "--initial-radius", "1000000", "--density", *map(str, density), "--gravity", "10",
-            "--heat-time", "0.4",
+            "--heat-time", "0.4", "--decomposition",
         ]
         if level == 0:
             args.append("--cache-longitude-moments")
@@ -153,10 +153,24 @@ def test_shell_and_vertical_zarr_workflow(tmp_path):
             result.radius.values, hydrostatic_radius(pressure * 100, density, 10, 1000000)[[0, 2, 4]]
         )
         np.testing.assert_allclose(result.total, result.horizontal + result.vertical)
+        np.testing.assert_allclose(
+            result.horizontal_isotropic + result.horizontal_deviatoric + result.vertical_normal + result.mixed,
+            result.total, atol=1e-14,
+        )
+        np.testing.assert_allclose(result.vertical_normal + result.vertical_mixed, result.vertical, atol=1e-14)
+        assert result.attrs["decomposition"]
         assert result.attrs["fluid"] == "anelastic"
         assert result.attrs["kernel"] == "heat"
         assert result.total.attrs["units"] == "m2 s-3"
         shells = [xr.open_zarr(store).load() for store in stores]
+        with pytest.raises(ValueError, match="decomposition fields are incomplete"):
+            vertical_dataset([shells[0], shells[1].drop_vars("structure_vertical"), shells[2]],
+                             fluid="anelastic", reference_density=[1, 1.4, 2], gravity=10)
+        incomplete = shells[1].copy()
+        incomplete.attrs["decomposition"] = False
+        with pytest.raises(ValueError, match="decomposition metadata"):
+            vertical_dataset([shells[0], incomplete, shells[2]],
+                             fluid="anelastic", reference_density=[1, 1.4, 2], gravity=10)
         i, j = 0, 3
         expected = reconstruct_group_vertical(
             result.level.values, result.radius.values, shells[0].direction.values[i, j],

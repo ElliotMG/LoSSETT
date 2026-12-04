@@ -3,12 +3,14 @@ import pytest
 from numpy.polynomial.legendre import leggauss
 
 import lossett.calc.group_increments as group_increments
+from lossett.calc.group_filter import group_filter_shell
 from lossett.calc.group_increments import (
     group_increment_grid,
     group_increment_shell,
     hydrostatic_radius,
     latlon_shell_fields,
     reconstruct_group_vertical,
+    reconstruct_group_vertical_decomposition,
 )
 from lossett.filtering.group_kernels import (
     _heat_weight, _mollifier_spectral_coefficients, heat_fiber_moments, mollifier_fiber_moments,
@@ -390,11 +392,18 @@ def test_shell_against_explicit_fiber_quadrature():
     gradw = np.array([[0., 0.2, 0.], [0., -0.6, 0.]])
     weights = np.array([2 * np.pi, 2 * np.pi])
     radius, time = 3., 0.2
-    actual = group_increment_shell(x, u, y, uy, grad, gradw, weights, radius=radius, heat_time=time)
+    actual = group_increment_shell(
+        x, u, y, uy, grad, gradw, weights, radius=radius, heat_time=time, decomposition=True,
+    )
     psi = 2 * np.pi * np.arange(4096) / 4096
     c, s = np.cos(psi), np.sin(psi)
     wx = u @ x
-    expected = dict(horizontal=0., structure=0., vertical_flux=0., mixed_moment=np.zeros(3))
+    expected = dict(
+        horizontal=0., structure=0., vertical_flux=0., mixed_moment=np.zeros(3),
+        horizontal_isotropic=0., horizontal_deviatoric=0., horizontal_mixed=0.,
+        structure_horizontal=0., structure_vertical=0., vertical_flux_normal=0., vertical_flux_mixed=0.,
+    )
+    cubic = np.zeros(3)
     for j in range(len(y)):
         e1 = np.array([y[j, 2], 0., -y[j, 0]])
         e2 = np.array([0., 1., 0.])
@@ -412,14 +421,257 @@ def test_shell_against_explicit_fiber_quadrature():
         b = gradw[j] - vy / radius
         horizontal = (np.trace(grad[j]) + 2 * wx / radius) * q
         horizontal += 2 * np.einsum("ni,ij,nj->n", d, strain, d) + 2 * dw * (d @ b)
+        qh = np.sum(d * d, axis=1)
+        divh = np.trace(grad[j]) + 2 * wx / radius
+        strainh = (grad[j] + grad[j].T) / 2 + wx * projection / radius
+        iso = divh * qh / 2 + np.einsum("ni,ij,nj->n", d, strainh, d)
+        mixed = divh * dw**2 + 2 * dw * np.sum(d * (gradw[j] - rp / radius), axis=1)
         d_unrotated = c[:, None] * d - s[:, None] * np.cross(y[j], d)
         back = np.stack((d_unrotated @ e1, d_unrotated @ e2, np.full(len(psi), dw)), axis=1)
         expected["horizontal"] -= weights[j] * np.mean(weight * horizontal) / 4
         expected["structure"] += weights[j] * np.mean(weight * q)
         expected["vertical_flux"] += weights[j] * np.mean(weight * dw * q)
         expected["mixed_moment"] += weights[j] * np.mean((weight * dw)[:, None] * back, axis=0)
+        cubic += weights[j] * np.mean((weight * q)[:, None] * back, axis=0)
+        expected["horizontal_isotropic"] -= weights[j] * np.mean(weight * iso) / 4
+        expected["horizontal_deviatoric"] -= weights[j] * np.mean(weight * iso) / 4
+        expected["horizontal_mixed"] -= weights[j] * np.mean(weight * mixed) / 4
+        expected["structure_horizontal"] += weights[j] * np.mean(weight * qh)
+        expected["structure_vertical"] += weights[j] * np.mean(weight * dw**2)
+        expected["vertical_flux_normal"] += weights[j] * np.mean(weight * dw**3)
+        expected["vertical_flux_mixed"] += weights[j] * np.mean(weight * dw * qh)
     for key in expected:
         np.testing.assert_allclose(actual[key], expected[key], rtol=2e-12, atol=2e-12)
+    zeros = np.zeros((len(y), 3, 3))
+    squared = np.sum(uy**2, axis=1)
+    group = group_filter_shell(x, y, uy, uy[:, :, None] * uy[:, None, :], weights,
+                               heat_time=2*time, quadrature_tolerance=100)
+    scalar = group_filter_shell(x, y, squared[:, None] * y, zeros, weights,
+                                heat_time=2*time, quadrature_tolerance=100)["vector"] @ x
+    third = group_filter_shell(x, y, squared[:, None] * uy, zeros, weights,
+                               heat_time=2*time, quadrature_tolerance=100)["vector"]
+    filtered_u = group["vector"]
+    expanded = (third - u * scalar - 2 * group["tensor"] @ u + 2 * u * (u @ filtered_u)
+                + (u @ u) * filtered_u - group["kernel_mass"] * (u @ u) * u)
+    np.testing.assert_allclose(expanded, cubic, rtol=2e-12, atol=2e-12)
+    np.testing.assert_allclose(
+        sum(actual[k] for k in ("horizontal_isotropic", "horizontal_deviatoric", "horizontal_mixed")),
+        actual["horizontal"], atol=2e-12,
+    )
+    rotation, _ = np.linalg.qr(np.random.default_rng(42).normal(size=(3, 3)))
+    rotated = group_increment_shell(
+        rotation @ x, rotation @ u, y @ rotation.T, uy @ rotation.T,
+        rotation @ grad @ rotation.T, gradw @ rotation.T, weights,
+        radius=radius, heat_time=time, decomposition=True,
+    )
+    for key in expected:
+        target = rotation @ actual[key] if key == "mixed_moment" else actual[key]
+        np.testing.assert_allclose(rotated[key], target, atol=2e-12)
+
+
+def test_vertical_decomposition_against_independent_target_derivatives():
+    x = np.array([0., 0., 1.])
+    y = np.array([[0.6, 0., 0.8], [-0.8, 0., 0.6]])
+    weights = np.array([2 * np.pi, 2 * np.pi])
+    grad = np.zeros((2, 3, 3))
+    gradw = np.zeros((2, 3))
+    radius = 3.
+    h_rho = 0.12
+
+    def origin(r):
+        return np.array([0.3 + 0.2*r, -0.5 + 0.1*r, 0.4 - 0.15*r])
+
+    def targets(r):
+        return np.array([[0.1 + 0.1*r, 0.7 - 0.2*r, -0.3 + 0.3*r],
+                         [0.5 - 0.2*r, -0.4 + 0.15*r, 0.9 + 0.1*r]])
+
+    def sample(r, fixed_origin=None):
+        return group_increment_shell(
+            x, origin(r) if fixed_origin is None else fixed_origin, y, targets(r), grad, gradw, weights,
+            radius=r, heat_time=0.2, decomposition=True,
+        )
+
+    def direct(step):
+        u = origin(radius)
+        center = sample(radius, u)
+        # Density derivatives act on the target radial mass flux, not on dw alone.
+        def weighted_flux(r, key):
+            wy = targets(r) @ y.T
+            wy = np.diag(wy)
+            # Compute the target-mass correction separately for each endpoint.
+            total = 0.
+            for j in range(len(y)):
+                moment = group_increment_shell(
+                    x, u, y, targets(r), grad, gradw,
+                    np.where(np.arange(len(y)) == j, 4 * np.pi, 0.),
+                    radius=r, heat_time=0.2, decomposition=True,
+                )
+                mass_delta = np.exp(h_rho * (r - radius)) * wy[j] - u @ x
+                total += 0.5 * mass_delta * moment[key]
+            return total
+
+        return {
+            "vertical_normal": -0.25 * (
+                (weighted_flux(radius + step, "structure_vertical")
+                 - weighted_flux(radius - step, "structure_vertical")) / (2 * step)
+                + 2 * center["vertical_flux_normal"] / radius
+            ),
+            "vertical_mixed": -0.25 * (
+                (weighted_flux(radius + step, "structure_horizontal")
+                 - weighted_flux(radius - step, "structure_horizontal")) / (2 * step)
+                + 2 * center["vertical_flux_mixed"] / radius
+            ),
+        }
+
+    target = direct(1e-5)
+    errors = []
+    for step in (0.04, 0.02, 0.01):
+        levels = radius + step * np.arange(-2, 3)
+        results = [sample(r) for r in levels]
+        parts = reconstruct_group_vertical_decomposition(
+            levels, levels, x, np.array([origin(r) for r in levels]),
+            np.array([s["structure_horizontal"] for s in results]),
+            np.array([s["structure_vertical"] for s in results]),
+            np.array([s["vertical_flux_normal"] for s in results]),
+            np.array([s["vertical_flux_mixed"] for s in results]),
+            np.array([s["mixed_moment"] for s in results]),
+            fluid="anelastic", reference_density=np.exp(h_rho * levels),
+        )
+        total = reconstruct_group_vertical(
+            levels, levels, x, np.array([origin(r) for r in levels]),
+            np.array([s["structure"] for s in results]),
+            np.array([s["vertical_flux"] for s in results]),
+            np.array([s["mixed_moment"] for s in results]),
+            fluid="anelastic", reference_density=np.exp(h_rho * levels),
+        )
+        np.testing.assert_allclose(parts["vertical_normal"] + parts["vertical_mixed"], total, atol=1e-13)
+        errors.append(max(abs(parts[key][2] - target[key]) for key in target))
+    assert errors[1] < errors[0] / 3.9
+    assert errors[2] < errors[1] / 3.9
+
+
+def test_spherical_increment_flat_projector_limit(monkeypatch):
+    from lossett.calc.cartesian_filter import increment_moments
+
+    rng = np.random.default_rng(814)
+    x = np.array([0., 0., 1.])
+    y = np.broadcast_to(x, (9, 3)).copy()
+    velocity = rng.normal(size=(3, 3, 3))
+    gradient = rng.normal(size=(3, 3, 3, 3))
+    gradient[..., :, 2] = 0.
+    tangential_gradient = gradient.copy()
+    tangential_gradient[..., 2, :] = 0.
+    gradw = gradient[..., 2, :]
+    weights = np.full(9, 4 * np.pi / 9)
+    monkeypatch.setattr(
+        group_increments, "heat_fiber_moments",
+        lambda mu, *_args, **_kwargs: (np.ones_like(mu) / (4 * np.pi),) * 3,
+    )
+    spherical = group_increment_shell(
+        x, velocity[0, 0], y, velocity.reshape(9, 3), tangential_gradient.reshape(9, 3, 3),
+        gradw.reshape(9, 3), weights, radius=1., heat_time=0.2, atmosphere="shallow",
+        decomposition=True,
+    )
+    cartesian = increment_moments(
+        velocity, gradient, (0, 0), np.full((3, 3), 1 / 9),
+        density_log_gradient=0., decomposition=True,
+    )
+    for key in ("horizontal_isotropic", "horizontal_deviatoric"):
+        np.testing.assert_allclose(spherical[key], cartesian["decomposition"][key], atol=1e-14)
+    np.testing.assert_allclose(spherical["horizontal_mixed"], cartesian["decomposition"]["mixed"], atol=1e-14)
+
+
+def test_group_decomposition_converges_to_cartesian_gaussian_limit():
+    from numpy.polynomial.hermite import hermgauss
+    from lossett.calc.cartesian_filter import increment_moments
+
+    jac = np.array([[0.2, 0.1, 0.3], [-0.1, 0.15, -0.2], [0.4, 0.15, 0.25]])
+    u0 = np.array([0.7, -0.4, 0.3])
+    origin = np.array([0., 0., 1.])
+    h_rho = -0.07
+    nodes, weights = hermgauss(15)
+    positions = np.sqrt(2) * nodes
+    weights = weights / np.sqrt(np.pi)
+    xx, yy = np.meshgrid(positions, positions, indexing="ij")
+    displacement = np.stack((xx, yy, np.zeros_like(xx)), axis=-1)
+    velocity = u0 + np.einsum("ij,...j->...i", jac, displacement)
+    gradient = np.broadcast_to(jac, (15, 15, 3, 3))
+    kernel = np.roll(np.outer(weights, weights), (-7, -7), axis=(0, 1))
+    expected = increment_moments(
+        velocity, gradient, (7, 7), kernel, density_log_gradient=h_rho, decomposition=True,
+    )["decomposition"]
+    errors = []
+    for radius in (6., 12., 24.):
+        roots, quadrature = leggauss(28)
+        cut = 8 / radius
+        theta = (roots + 1) * cut / 2
+        theta_weights = quadrature * cut / 2
+        roots, quadrature = leggauss(24)
+        theta = np.r_[theta, cut + (roots + 1) * (np.pi - cut) / 2]
+        theta_weights = np.r_[theta_weights, quadrature * (np.pi - cut) / 2]
+        phi = 2 * np.pi * np.arange(32) / 32
+        th, ph = np.meshgrid(theta, phi, indexing="ij")
+        directions = np.stack((np.sin(th) * np.cos(ph), np.sin(th) * np.sin(ph), np.cos(th)), axis=-1)
+        directions = directions.reshape(-1, 3)
+        solid_angles = np.broadcast_to((theta_weights * np.sin(theta) * 2 * np.pi / 32)[:, None], th.shape).ravel()
+        projector = np.eye(3) - directions[:, :, None] * directions[:, None, :]
+        levels = radius + np.array([-0.003, 0., 0.003])
+        samples, origins = [], []
+        for r in levels:
+            target = u0 + np.einsum("ij,nj->ni", jac, r * directions - radius * origin)
+            origin_velocity = u0 + jac @ ((r - radius) * origin)
+            w = np.sum(target * directions, axis=1)
+            v = target - w[:, None] * directions
+            grad = np.einsum("nij,jk,nkl->nil", projector, jac, projector) - w[:, None, None] * projector / r
+            gradw = np.einsum("nij,jk,nk->ni", projector, jac.T, directions) + v / r
+            samples.append(group_increment_shell(
+                origin, origin_velocity, directions, target, grad, gradw, solid_angles,
+                radius=r, heat_time=1 / (4 * radius**2), decomposition=True,
+            ))
+            origins.append(origin_velocity)
+        np.testing.assert_allclose(samples[1]["kernel_mass"], 1., atol=1e-9)
+        moments = [
+            np.array([sample[key] for sample in samples])
+            for key in ("structure_horizontal", "structure_vertical", "vertical_flux_normal",
+                        "vertical_flux_mixed", "mixed_moment")
+        ]
+        vertical = reconstruct_group_vertical_decomposition(
+            levels, levels, origin, np.array(origins), *moments, fluid="anelastic",
+            reference_density=np.exp(h_rho * (levels - radius)),
+        )
+        actual = {
+            "horizontal_isotropic": samples[1]["horizontal_isotropic"],
+            "horizontal_deviatoric": samples[1]["horizontal_deviatoric"],
+            "vertical_normal": vertical["vertical_normal"][1],
+            "mixed": samples[1]["horizontal_mixed"] + vertical["vertical_mixed"][1],
+        }
+        errors.append({key: abs(actual[key] - expected[key]) for key in expected})
+    for key in expected:
+        assert errors[1][key] < errors[0][key]
+        assert errors[2][key] < 0.6 * errors[1][key]
+
+
+def test_grid_decomposition_respects_normalization_and_backend():
+    lat, lon = np.linspace(-np.pi/2, np.pi/2, 5), np.arange(8) * 2*np.pi/8
+    lat, lon = np.meshgrid(lat, lon, indexing="ij")
+    points = np.stack((np.cos(lat)*np.cos(lon), np.cos(lat)*np.sin(lon), np.sin(lat)), axis=-1)
+    velocity = np.broadcast_to(np.array([0.3, -0.5, 0.4]), points.shape)
+    grad = np.zeros(points.shape[:-1] + (3, 3))
+    gradw = np.zeros_like(points)
+    weights = np.full(points.shape[:-1], 4*np.pi / points[..., 0].size)
+    args = (points, velocity, grad, gradw, weights)
+    options = dict(radius=2., heat_time=0.3, quadrature_tolerance=1., decomposition=True)
+    raw = group_increment_grid(*args, **options)
+    row = group_increment_grid(*args, **options, normalization="row", cache_longitude_moments=True)
+    for key in ("horizontal_isotropic", "horizontal_deviatoric", "horizontal_mixed",
+                "structure_horizontal", "structure_vertical", "vertical_flux_normal", "vertical_flux_mixed"):
+        np.testing.assert_allclose(row[key] * raw["kernel_mass"], raw[key], atol=2e-14)
+    np.testing.assert_allclose(
+        raw["horizontal_isotropic"] + raw["horizontal_deviatoric"] + raw["horizontal_mixed"],
+        raw["horizontal"], atol=1e-14,
+    )
+    with pytest.raises(ValueError, match="decomposition requires"):
+        group_increment_grid(*args, **options, pair_backend="numba")
 
 
 def test_vertical_height_pressure_and_options():
@@ -441,6 +693,20 @@ def test_vertical_height_pressure_and_options():
     np.testing.assert_allclose(deep - boussinesq, (flux + velocity[:, 2] * structure) / 40, atol=2e-14)
     from_pressure = reconstruct_group_vertical(pressure, *args, coordinate_type="pressure", fluid="anelastic", reference_density=rho, gravity=gravity)
     np.testing.assert_allclose(from_pressure[1:-1], deep[1:-1], rtol=0.0002, atol=0.0002)
+    structure_h = structure * 0.6
+    structure_v = structure - structure_h
+    flux_normal = flux * 0.3
+    for coord, kwargs, expected in (
+        (height, {"fluid": "anelastic", "reference_density": rho}, deep),
+        (height, {"fluid": "anelastic", "reference_density": rho, "atmosphere": "shallow"}, shallow),
+        (pressure, {"coordinate_type": "pressure", "fluid": "anelastic",
+                    "reference_density": rho, "gravity": gravity}, from_pressure),
+    ):
+        parts = reconstruct_group_vertical_decomposition(
+            coord, radius, [0, 0, 1], velocity, structure_h, structure_v,
+            flux_normal, flux - flux_normal, moment, **kwargs,
+        )
+        np.testing.assert_allclose(parts["vertical_normal"] + parts["vertical_mixed"], expected, atol=1e-14)
     with pytest.raises(ValueError, match="reference_density"):
         reconstruct_group_vertical(pressure, *args, coordinate_type="pressure", gravity=gravity)
 

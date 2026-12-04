@@ -132,7 +132,7 @@ def group_increment_shell(
     origin_direction, origin_velocity, target_directions, target_velocity,
     horizontal_velocity_gradient, horizontal_w_gradient, solid_angle_weights,
     *, radius, heat_time=None, mollifier_scale=None, atmosphere="deep", fiber_tolerance=1e-9,
-    normalization="none",
+    normalization="none", decomposition=False,
 ):
     """Compute one origin's matched-group moments and horizontal transfer.
 
@@ -147,12 +147,14 @@ def group_increment_shell(
     kernel is the standard mollifier with that angular scale in radians.
     ``normalization="row"`` divides the moments by the discrete kernel mass,
     which is still returned unmodified; the default is unnormalized.
+    ``decomposition=True`` also returns horizontal component transfers and
+    the separate horizontal and radial moments needed for vertical reconstruction.
     """
     result = _group_increment_shell(
         origin_direction, origin_velocity, target_directions, target_velocity,
         horizontal_velocity_gradient, horizontal_w_gradient, solid_angle_weights,
         radius=radius, heat_time=heat_time, mollifier_scale=mollifier_scale,
-        atmosphere=atmosphere, fiber_tolerance=fiber_tolerance,
+        atmosphere=atmosphere, fiber_tolerance=fiber_tolerance, decomposition=decomposition,
     )
     return _normalize_group_result(result, normalization)
 
@@ -180,7 +182,7 @@ def _group_increment_shell(
     origin_direction, origin_velocity, target_directions, target_velocity,
     horizontal_velocity_gradient, horizontal_w_gradient, solid_angle_weights,
     *, radius, heat_time, mollifier_scale, atmosphere, fiber_tolerance, fiber_moments=None,
-    targets_validated=False,
+    targets_validated=False, decomposition=False,
 ):
     x = np.asarray(origin_direction, dtype=float)
     u = np.asarray(origin_velocity, dtype=float)
@@ -238,13 +240,32 @@ def _group_increment_shell(
     integrand = (divergence + 2 * curvature * wx) * q
     integrand += 2 * np.einsum("nij,nij->n", A, strain) + 2 * np.sum(B * b, axis=1)
     m = dw[:, None] * (h[:, None] * transported_vy - g[:, None] * vx + (g * dw)[:, None] * x)
-    return {
+    result = {
         "horizontal": -0.25 * np.dot(weights, integrand),
         "structure": np.dot(weights, q),
         "vertical_flux": np.dot(weights, dw * q),
         "mixed_moment": np.einsum("n,ni->i", weights, m),
         "kernel_mass": np.dot(weights, g),
     }
+    if decomposition:
+        qh = np.trace(A, axis1=-2, axis2=-1)
+        qv = g * dw**2
+        horizontal_divergence = divergence + 2 * curvature * wx
+        horizontal_strain = (grad + np.swapaxes(grad, -1, -2)) / 2
+        horizontal_strain += curvature * wx * identity_h
+        iso = horizontal_divergence * qh / 2 + np.einsum("nij,nij->n", A, horizontal_strain)
+        mixed = horizontal_divergence * qv + 2 * np.sum(B * gradw, axis=1)
+        mixed -= 2 * curvature * dw * (h * vp - g * pp)
+        result.update(
+            horizontal_isotropic=-0.25 * np.dot(weights, iso),
+            horizontal_deviatoric=-0.25 * np.dot(weights, iso),
+            horizontal_mixed=-0.25 * np.dot(weights, mixed),
+            structure_horizontal=np.dot(weights, qh),
+            structure_vertical=np.dot(weights, qv),
+            vertical_flux_normal=np.dot(weights, dw * qv),
+            vertical_flux_mixed=np.dot(weights, dw * qh),
+        )
+    return result
 
 
 def group_increment_grid(
@@ -252,6 +273,7 @@ def group_increment_grid(
     solid_angle_weights, *, radius, heat_time=None, mollifier_scale=None,
     atmosphere="deep", fiber_tolerance=1e-9, quadrature_tolerance=1e-2,
     cache_longitude_moments=False, compact_support=False, pair_backend="numpy", normalization="none",
+    decomposition=False,
 ):
     """Apply the reference single-shell implementation at all grid points.
 
@@ -263,6 +285,7 @@ def group_increment_grid(
     ``pair_backend="numba"`` uses compiled pairwise accumulation.
     ``normalization="row"`` divides each origin's moments by its raw kernel mass;
     the returned mass and its quadrature-tolerance check remain unmodified.
+    The optional decomposition currently requires the NumPy pair backend.
     """
     directions = np.asarray(directions, dtype=float)
     if directions.ndim < 2 or directions.shape[-1] != 3:
@@ -281,6 +304,8 @@ def group_increment_grid(
         raise ValueError("grid input shapes do not match")
     if pair_backend not in ("numpy", "numba"):
         raise ValueError("pair_backend must be 'numpy' or 'numba'")
+    if decomposition and pair_backend != "numpy":
+        raise ValueError("decomposition requires pair_backend='numpy'")
     accumulate_group_pairs = None
     if pair_backend == "numba":
         try:
@@ -334,6 +359,11 @@ def group_increment_grid(
         "mixed_moment": np.empty((n, 3)),
         "kernel_mass": np.empty(n),
     }
+    if decomposition:
+        output.update({key: np.empty(n) for key in (
+            "horizontal_isotropic", "horizontal_deviatoric", "horizontal_mixed",
+            "structure_horizontal", "structure_vertical", "vertical_flux_normal", "vertical_flux_mixed",
+        )})
     active = np.empty(0, dtype=np.intp)
     cached = None
     for i in range(n):
@@ -393,6 +423,7 @@ def group_increment_grid(
                 directions[i], velocity[i], y, uy, target_grad, target_gradw, target_weights,
                 radius=radius, heat_time=heat_time, mollifier_scale=mollifier_scale, atmosphere=atmosphere,
                 fiber_tolerance=fiber_tolerance, fiber_moments=moments, targets_validated=compact_support,
+                decomposition=decomposition,
             )
         if abs(result["kernel_mass"] - 1) > quadrature_tolerance:
             raise ValueError(
@@ -474,3 +505,27 @@ def reconstruct_group_vertical(
         + 2 * np.sum(moment * derivative(velocity), axis=1)
         + curvature * flux + density_gradient * (flux + w * structure)
     )
+
+
+def reconstruct_group_vertical_decomposition(
+    coordinate, radius, radial_direction, velocity, structure_horizontal, structure_vertical,
+    vertical_flux_normal, vertical_flux_mixed, mixed_moment, *,
+    coordinate_type="height", fluid="boussinesq", atmosphere="deep",
+    reference_density=None, gravity=None,
+):
+    """Reconstruct normal and mixed radial transfers from split shell moments."""
+    direction = np.asarray(radial_direction, dtype=float)
+    normal_moment = np.asarray(structure_vertical, dtype=float)[..., None] * direction
+    options = dict(
+        coordinate_type=coordinate_type, fluid=fluid, atmosphere=atmosphere,
+        reference_density=reference_density, gravity=gravity,
+    )
+    normal = reconstruct_group_vertical(
+        coordinate, radius, direction, velocity, structure_vertical, vertical_flux_normal,
+        normal_moment, **options,
+    )
+    mixed = reconstruct_group_vertical(
+        coordinate, radius, direction, velocity, structure_horizontal, vertical_flux_mixed,
+        np.asarray(mixed_moment, dtype=float) - normal_moment, **options,
+    )
+    return {"vertical_normal": normal, "vertical_mixed": mixed}

@@ -213,7 +213,22 @@ respective paired fiber moments.
 LES stress contraction into four radial-horizontal parts. Supply the full
 three-dimensional covariant filtered-velocity gradient, including radial
 and curvature terms; the shell-only intrinsic gradient is not sufficient.
-The spherical increment decomposition is not yet implemented.
+
+For the coherent group increment diagnostic, pass `decomposition=True` to
+`group_increment_shell` or `group_increment_grid`. The optional output
+splits the horizontal transfer into isotropic, deviatoric and mixed parts
+and provides horizontal/radial structure and vertical-flux moments.
+`reconstruct_group_vertical_decomposition` uses moments at multiple levels
+to reconstruct the vertical-normal and vertical-mixed contributions,
+including reference-density and deep-spherical curvature terms. The four
+full components are the two horizontal parts, vertical normal, and the sum
+of horizontal and vertical mixed parts. The horizontal isotropic and
+deviatoric contributions are equal for this rank-one increment split;
+these parts are not term-by-term equivalent to the LES parts. This is a
+split of the reference-mass separation diagnostic, not simply a
+kernel-gradient split. An integrated magnitude/angle factorization of its
+mixed term is not provided. The optional decomposition currently requires
+`pair_backend="numpy"`.
 
 Keep the same angular scale at each radius for the vertical reconstruction.
 `atmosphere="deep"` is the default; `"shallow"` drops explicit curvature
@@ -343,6 +358,12 @@ calculation is independent of the reference-density profile, whereas the
 anelastic vertical reconstruction includes its derivative. Pressure
 surfaces that differ from fixed-radius shells remain an approximation.
 The coherent LES tensor filter is still a reference API, not part of this CLI.
+Pass `--decomposition` to every shell command to save the additional
+moments and reconstruct `horizontal_isotropic`, `horizontal_deviatoric`,
+`vertical_normal`, and `mixed` in the vertical output; `horizontal_mixed`
+and `vertical_mixed` are also retained separately. Mixing incomplete or
+inconsistent decomposition shells is rejected. This option currently uses
+the NumPy backend, not `--pair-backend numba`.
 
 The implementation is a correctness-oriented reference, not optimized for
 large grids. Even with compact support the pairwise cost can be substantial;
