@@ -2,7 +2,8 @@ import numpy as np
 import pytest
 
 from lossett.calc.cartesian_filter import (
-    filter_horizontal, increment_moments, matched_kernel, mollifier_kernel, velocity_increments,
+    filter_horizontal, increment_moments, increment_transfer_decomposition, les_transfer_decomposition,
+    matched_kernel, mollifier_kernel, velocity_increments,
 )
 
 
@@ -52,6 +53,69 @@ def test_vertical_transfer_includes_target_density_and_shear():
     result = increment_moments(velocity, gradient, origin, kernel, density_log_gradient=h)
     assert result["vertical"] == pytest.approx(expected, abs=1e-14)
     assert result["transfer"] == pytest.approx(result["horizontal"] + result["vertical"])
+
+
+def test_increment_four_parts_match_independent_flux_differences():
+    rng = np.random.default_rng(411)
+    velocity = rng.normal(size=(8, 8, 3))
+    gradient = rng.normal(size=(8, 8, 3, 3))
+    kernel = mollifier_kernel((8, 8), (1., 1.), 2.5)
+    origin, h, step = (2, 5), -0.3, 1e-5
+    delta = velocity_increments(velocity, origin)
+    target_u = np.roll(velocity, (-origin[0], -origin[1]), axis=(0, 1))
+    target_grad = np.roll(gradient, (-origin[0], -origin[1]), axis=(0, 1))
+
+    def flux_parts(d, j):
+        qh = np.sum(d[..., :2]**2, axis=-1)
+        if j < 2:
+            return (qh * d[..., j] / 2, np.zeros_like(qh),
+                    qh * d[..., j] / 2, d[..., 2]**2 * d[..., j])
+        return (np.zeros_like(qh), d[..., 2]**3, np.zeros_like(qh), d[..., 2] * qh)
+
+    expected = np.zeros(4)
+    for j in range(3):
+        plus = flux_parts(delta + step * target_grad[..., :, j], j)
+        minus = flux_parts(delta - step * target_grad[..., :, j], j)
+        for i in range(4):
+            derivative = (plus[i] - minus[i]) / (2 * step)
+            if j == 2:
+                density_parts = (np.zeros_like(delta[..., 2]), delta[..., 2]**2,
+                                 np.zeros_like(delta[..., 2]), np.sum(delta[..., :2]**2, axis=-1))
+                derivative += h * target_u[..., 2] * density_parts[i]
+            expected[i] -= np.sum(kernel * derivative) / 4
+    result = increment_moments(
+        velocity, gradient, origin, kernel, density_log_gradient=h, decomposition=True
+    )
+    parts = result["decomposition"]
+    actual = [parts[name] for name in (
+        "horizontal_isotropic", "vertical_normal", "horizontal_deviatoric", "mixed"
+    )]
+    np.testing.assert_allclose(actual, expected, atol=1e-10)
+    assert sum(actual) == pytest.approx(result["transfer"], abs=1e-14)
+    all_origins = increment_transfer_decomposition(velocity, gradient, kernel, density_log_gradient=h)
+    for name in parts:
+        assert all_origins[name][origin] == pytest.approx(parts[name], abs=1e-14)
+    other = increment_moments(velocity, gradient, (5, 1), kernel, density_log_gradient=h, decomposition=True)
+    for name in parts:
+        assert all_origins[name][5, 1] == pytest.approx(other["decomposition"][name], abs=1e-14)
+
+
+def test_les_four_parts_isolate_strain_and_sum_to_transfer():
+    rng = np.random.default_rng(14)
+    raw = rng.normal(size=(5, 3, 3))
+    stress = (raw + raw.swapaxes(-1, -2)) / 2
+    gradient = rng.normal(size=stress.shape)
+    parts = les_transfer_decomposition(stress, gradient)
+    np.testing.assert_allclose(sum(parts.values()), -np.einsum("...ij,...ij->...", stress, gradient))
+    stress = np.zeros((3, 3))
+    gradient = np.zeros((3, 3))
+    stress[0, 2] = stress[2, 0] = 2.
+    gradient[0, 2] = 3.
+    parts = les_transfer_decomposition(stress, gradient)
+    assert parts["mixed"] == -6.
+    assert sum(parts.values()) == -6.
+    with pytest.raises(ValueError, match="symmetric"):
+        les_transfer_decomposition(np.triu(np.ones((3, 3))), gradient)
 
 
 @pytest.mark.parametrize("kind", ["strain", "divergence", "rotation"])

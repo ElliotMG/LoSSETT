@@ -18,6 +18,7 @@ from experiments.cartesian.monc_compatible_identity import (
     centered_third_moment, independent_identity_checks, local_velocity_at_offset,
 )
 from experiments.cartesian.monc_commutator_flux_check import commutator_flux_divergence
+from experiments.cartesian.monc_three_budget_partition import partition_checks
 from lossett.calc.cartesian_filter import filter_horizontal, increment_moments, matched_kernel, mollifier_kernel
 
 
@@ -66,6 +67,34 @@ def test_local_compatible_field_matches_center_and_face_mass_fluxes():
     np.testing.assert_allclose(difference, grad[..., 2], atol=2e-10)
     with pytest.raises(ValueError, match="within"):
         local_velocity_at_offset(velocity, grad, h, dz, dz)
+
+
+@pytest.mark.parametrize("h", [0., -0.2])
+def test_three_budget_partition_independent_fluxes_with_continuity_defect(h):
+    rng = np.random.default_rng(216)
+    n = 8
+    u = rng.normal(size=(7, n, n))
+    v = rng.normal(size=u.shape)
+    w = rng.normal(size=(8, n, n))
+    rho = np.exp(h * np.arange(-3, 4))
+    rho_faces = np.exp(h * (np.arange(-3, 5) - 0.5))
+    velocity, grad, _, _ = reconstruct_center(u, v, w, rho, rho_faces, (1., 1.), 1.)
+    shape = (3 * n, 3 * n)
+    kernel = remove_nyquist(mollifier_kernel((n, n), (1., 1.), 2.5))
+    kernel = resize_horizontal(kernel, shape) / 9
+    records, fields = partition_checks(
+        resize_horizontal(velocity, shape), resize_horizontal(grad, shape),
+        h, 1., (1 / 3, 1 / 3), kernel, (n, n), [0.4, 0.2, 0.1, 0.05, 0.025],
+    )
+    errors = [record["corrected_residual_rms"] for record in records]
+    assert 3.8 < errors[-2] / errors[-1] < 4.2
+    assert errors[-1] < errors[0] / 200
+    assert records[-1]["continuity_correction_rms"] > 1e-3
+    assert records[-1]["uncorrected_residual_rms"] > 10 * errors[-1]
+    np.testing.assert_allclose(
+        fields["uncorrected_residual"] - fields["corrected_residual"],
+        fields["continuity_correction"], atol=1e-14,
+    )
 
 
 @pytest.mark.parametrize("h", [0., -0.2])

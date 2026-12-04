@@ -49,6 +49,25 @@ required even though the filter is horizontal. The returned transfer is
 the density-weighted separation-flux diagnostic, not the unweighted
 kernel-gradient diagnostic.
 
+For an optional four-part split, pass `decomposition=True` to
+`increment_moments`, or call `increment_transfer_decomposition` for all
+horizontal origins. The horizontal isotropic and deviatoric increment
+contributions are equal for this two-dimensional horizontal projector;
+the vertical normal and mixed contributions retain the target vertical and
+reference-density derivatives. `les_transfer_decomposition` separately
+splits the full LES stress-gradient contraction. The four increment parts
+are not individually identical to the four LES parts.
+
+`lossett.calc.transfer_orientation.les_transfer_orientation` factors the
+LES horizontal-deviatoric and mixed contributions using stress and strain
+magnitudes and relative-angle cosines. It accepts a unit vertical or radial
+direction and the full three-dimensional velocity gradient in a common
+Cartesian frame. The horizontal stress anisotropy is the positive
+trace-free eigenvalue divided by horizontal stress energy. Zero
+denominators produce NaN, and angles at very small magnitudes can be
+ill-conditioned. The anisotropy ratio need not lie in `[0, 1]` when the
+discrete stress is not positive semidefinite.
+
 `experiments/cartesian/monc_identity_pilot.py` is a two-origin diagnostic
 for MONC C-grid files. It interpolates velocity to the w grid, uses `rho`
 and `rhon` from the 1D reference file, and reports both native-grid and
@@ -126,6 +145,16 @@ and differences that nonlocal flux at a selected point. These tests establish
 consistency for the reconstructed field, not accuracy of the physical
 velocity derivatives or convergence with the original vertical grid.
 
+`experiments/cartesian/monc_three_budget_partition.py` independently
+differences the fluxes in the same-filter three-budget transfer partition,
+including corrections for the local and filtered continuity defects.
+It checks the partition rather than the time-dependent energy budgets.
+Its `--four-part` option also writes the matched-filter increment and LES
+components for the selected snapshot and verifies their sums.
+The `--orientation` option writes and plots the LES magnitude, anisotropy
+and angle factors on the threefold padded grid, before projection of nonlinear
+products; their pointwise products are not the previously projected maps.
+
 ## Spherical vector filtering
 
 `lossett.filtering.spherical_vector_filter.filter_vector_field_tangent_normal`
@@ -180,6 +209,11 @@ filtered tensor. The heat time or mollifier scale must match the value
 passed to the increment routine. The tensor's horizontal trace,
 antisymmetric and trace-free parts and its radial components use their
 respective paired fiber moments.
+`lossett.calc.group_filter.les_transfer_decomposition` splits a coherent
+LES stress contraction into four radial-horizontal parts. Supply the full
+three-dimensional covariant filtered-velocity gradient, including radial
+and curvature terms; the shell-only intrinsic gradient is not sufficient.
+The spherical increment decomposition is not yet implemented.
 
 Keep the same angular scale at each radius for the vertical reconstruction.
 `atmosphere="deep"` is the default; `"shallow"` drops explicit curvature

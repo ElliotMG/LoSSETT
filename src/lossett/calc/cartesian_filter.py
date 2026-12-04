@@ -67,7 +67,8 @@ def velocity_increments(velocity, origin):
     return np.roll(velocity, (-origin[0], -origin[1]), axis=(0, 1)) - velocity[origin]
 
 
-def increment_moments(velocity, velocity_gradient, origin, kernel, *, density_log_gradient):
+def increment_moments(velocity, velocity_gradient, origin, kernel, *, density_log_gradient,
+                      decomposition=False):
     r"""Compute equal-height increments and reference-mass separation transfer.
 
     ``velocity_gradient[..., i, j]`` is the target derivative of velocity i
@@ -75,6 +76,8 @@ def increment_moments(velocity, velocity_gradient, origin, kernel, *, density_lo
     be collocated at one height. The vertical contribution differentiates
     the target reference-density mass flux before taking equal heights.
     ``density_log_gradient`` is d(log(rho_0))/dz at that height.
+    With ``decomposition=True``, return the four increment-tensor contributions
+    in addition to the existing totals, including the vertical and density terms.
     """
     kernel = _validated_kernel(kernel)
     velocity = np.asarray(velocity, dtype=float)
@@ -92,7 +95,7 @@ def increment_moments(velocity, velocity_gradient, origin, kernel, *, density_lo
     vertical_divergence = target_gradient[..., 2, 2] + density_log_gradient * target_velocity[..., 2]
     horizontal = -np.sum(kernel * (horizontal_divergence * q + np.sum(delta[..., :2] * derivative_q[..., :2], axis=-1))) / 4
     vertical = -np.sum(kernel * (vertical_divergence * q + delta[..., 2] * derivative_q[..., 2])) / 4
-    return {
+    result = {
         "structure": np.sum(kernel * q),
         "vertical_flux": np.sum(kernel * delta[..., 2] * q),
         "mixed_moment": np.einsum("xy,xy,xyi->i", kernel, delta[..., 2], delta),
@@ -100,4 +103,82 @@ def increment_moments(velocity, velocity_gradient, origin, kernel, *, density_lo
         "vertical": vertical,
         "transfer": horizontal + vertical,
         "kernel_mass": kernel.sum(),
+    }
+    if decomposition:
+        delta_h = delta[..., :2]
+        q_h = np.sum(delta_h**2, axis=-1)
+        dw = delta[..., 2]
+        horizontal_iso = (
+            q_h * horizontal_divergence / 2
+            + np.einsum("...i,...j,...ij->...", delta_h, delta_h, target_gradient[..., :2, :2])
+        )
+        vertical_normal = 3 * dw**2 * target_gradient[..., 2, 2]
+        vertical_normal += density_log_gradient * target_velocity[..., 2] * dw**2
+        mixed = (dw**2 * horizontal_divergence
+                 + 2 * dw * np.sum(delta_h * target_gradient[..., 2, :2], axis=-1)
+                 + q_h * target_gradient[..., 2, 2]
+                 + 2 * dw * np.sum(delta_h * target_gradient[..., :2, 2], axis=-1)
+                 + density_log_gradient * target_velocity[..., 2] * q_h)
+        result["decomposition"] = {
+            "horizontal_isotropic": -np.sum(kernel * horizontal_iso) / 4,
+            "vertical_normal": -np.sum(kernel * vertical_normal) / 4,
+            "horizontal_deviatoric": -np.sum(kernel * horizontal_iso) / 4,
+            "mixed": -np.sum(kernel * mixed) / 4,
+        }
+    return result
+
+
+def increment_transfer_decomposition(velocity, velocity_gradient, kernel, *, density_log_gradient):
+    """Compute the four increment-tensor contributions at all horizontal origins."""
+    kernel = _validated_kernel(kernel)
+    u = np.asarray(velocity, dtype=float)
+    grad = np.asarray(velocity_gradient, dtype=float)
+    if (u.shape != kernel.shape + (3,) or grad.shape != kernel.shape + (3, 3)
+            or not np.all(np.isfinite(u)) or not np.all(np.isfinite(grad))
+            or not np.isfinite(density_log_gradient)):
+        raise ValueError("finite velocity and gradient matching the kernel and density gradient are required")
+
+    def moment(i, j, factor):
+        return (filter_horizontal(u[..., i] * u[..., j] * factor, kernel)
+                - u[..., i] * filter_horizontal(u[..., j] * factor, kernel)
+                - u[..., j] * filter_horizontal(u[..., i] * factor, kernel)
+                + u[..., i] * u[..., j] * filter_horizontal(factor, kernel))
+
+    div_h = grad[..., 0, 0] + grad[..., 1, 1]
+    iso = sum(moment(i, i, div_h) for i in range(2)) / 2
+    iso += sum(moment(i, j, grad[..., i, j]) for i in range(2) for j in range(2))
+    vertical_factor = grad[..., 2, 2] + density_log_gradient * u[..., 2]
+    normal = 3 * moment(2, 2, grad[..., 2, 2])
+    normal += density_log_gradient * moment(2, 2, u[..., 2])
+    mixed = moment(2, 2, div_h)
+    mixed += 2 * sum(moment(2, j, grad[..., 2, j]) for j in range(2))
+    mixed += sum(moment(i, i, vertical_factor) for i in range(2))
+    mixed += 2 * sum(moment(2, i, grad[..., i, 2]) for i in range(2))
+    return {
+        "horizontal_isotropic": -iso / 4,
+        "vertical_normal": -normal / 4,
+        "horizontal_deviatoric": -iso / 4,
+        "mixed": -mixed / 4,
+    }
+
+
+def les_transfer_decomposition(stress, velocity_gradient):
+    """Split -stress:gradient into horizontal isotropic, vertical, deviatoric and mixed parts."""
+    stress = np.asarray(stress, dtype=float)
+    gradient = np.asarray(velocity_gradient, dtype=float)
+    if (stress.ndim < 2 or stress.shape[-2:] != (3, 3) or stress.shape != gradient.shape
+            or not np.all(np.isfinite(stress)) or not np.all(np.isfinite(gradient))):
+        raise ValueError("stress and gradient must be finite arrays of matching (..., 3, 3) shape")
+    if not np.allclose(stress, np.swapaxes(stress, -1, -2), rtol=1e-12, atol=1e-12):
+        raise ValueError("stress must be symmetric")
+    strain = (gradient + np.swapaxes(gradient, -1, -2)) / 2
+    kh = (stress[..., 0, 0] + stress[..., 1, 1]) / 2
+    theta = strain[..., 0, 0] + strain[..., 1, 1]
+    stress_dev = stress[..., :2, :2] - kh[..., None, None] * np.eye(2)
+    strain_dev = strain[..., :2, :2] - theta[..., None, None] * np.eye(2) / 2
+    return {
+        "horizontal_isotropic": -kh * theta,
+        "vertical_normal": -stress[..., 2, 2] * strain[..., 2, 2],
+        "horizontal_deviatoric": -np.einsum("...ij,...ij->...", stress_dev, strain_dev),
+        "mixed": -2 * np.sum(stress[..., :2, 2] * strain[..., :2, 2], axis=-1),
     }

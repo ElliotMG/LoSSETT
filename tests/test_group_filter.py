@@ -2,8 +2,10 @@ import numpy as np
 import pytest
 from numpy.polynomial.legendre import leggauss, legval
 
-from lossett.calc.group_filter import group_filter_shell
+from lossett.calc.group_filter import group_filter_shell, les_transfer_decomposition
+from lossett.calc.cartesian_filter import les_transfer_decomposition as cartesian_les_parts
 from lossett.calc.group_increments import group_increment_shell, reconstruct_group_vertical
+from lossett.calc.transfer_orientation import les_transfer_orientation
 from lossett.filtering.group_kernels import _heat_weight, mollifier_les_fiber_moments
 
 
@@ -14,6 +16,70 @@ def spherical_quadrature(nlat=16):
     points = np.stack((np.sqrt(1-z*z)*np.cos(az), np.sqrt(1-z*z)*np.sin(az), z), axis=-1)
     area = np.broadcast_to(weights[:, None] * 2 * np.pi / len(phi), z.shape)
     return points.reshape(-1, 3), area.ravel()
+
+
+def test_spherical_les_parts_are_rotationally_invariant_and_sum_to_transfer():
+    rng = np.random.default_rng(814)
+    raw = rng.normal(size=(6, 3, 3))
+    stress = (raw + raw.swapaxes(-1, -2)) / 2
+    gradient = rng.normal(size=stress.shape)
+    normal = np.broadcast_to(np.array([0., 0., 1.]), (6, 3))
+    parts = les_transfer_decomposition(stress, gradient, normal)
+    reference = cartesian_les_parts(stress, gradient)
+    for key in parts:
+        np.testing.assert_allclose(parts[key], reference[key], atol=2e-15)
+    np.testing.assert_allclose(sum(parts.values()), -np.einsum("...ij,...ij->...", stress, gradient))
+    rotation, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+    rotated = les_transfer_decomposition(
+        rotation @ stress @ rotation.T, rotation @ gradient @ rotation.T, normal @ rotation.T
+    )
+    for key in parts:
+        np.testing.assert_allclose(rotated[key], parts[key], atol=3e-15)
+    with pytest.raises(ValueError, match="unit"):
+        les_transfer_decomposition(stress, gradient, normal * 2)
+
+
+@pytest.mark.parametrize("phi,psi", [(0., 0.), (np.pi / 4, np.pi / 2), (np.pi / 2, np.pi)])
+def test_les_orientation_factors_recover_transfer_and_rotate(phi, psi):
+    stress = np.array([[3., 0., 2.], [0., 1., 0.], [2., 0., 1.]])
+    strain = np.array([[np.cos(2 * phi), np.sin(2 * phi), np.cos(psi)],
+                       [np.sin(2 * phi), -np.cos(2 * phi), np.sin(psi)],
+                       [np.cos(psi), np.sin(psi), 0.]])
+    normal = np.array([0., 0., 1.])
+    factors = les_transfer_orientation(stress, strain, normal)
+    parts = les_transfer_decomposition(stress, strain, normal)
+    assert factors["horizontal_energy"] == pytest.approx(2.)
+    assert factors["horizontal_anisotropy"] == pytest.approx(0.5)
+    assert factors["deviatoric_strain_magnitude"] == pytest.approx(1.)
+    assert factors["cos_twice_principal_angle"] == pytest.approx(np.cos(2 * phi))
+    assert factors["cos_principal_angle"] == pytest.approx(np.cos(phi), abs=1e-8)
+    assert factors["cos_mixed_angle"] == pytest.approx(np.cos(psi))
+    assert (-2 * factors["horizontal_energy"] * factors["horizontal_anisotropy"]
+            * factors["deviatoric_strain_magnitude"] * factors["cos_twice_principal_angle"]
+            == pytest.approx(parts["horizontal_deviatoric"]))
+    assert (-2 * factors["mixed_stress_magnitude"] * factors["mixed_strain_magnitude"]
+            * factors["cos_mixed_angle"] == pytest.approx(parts["mixed"]))
+
+    rotation, _ = np.linalg.qr(np.random.default_rng(42).normal(size=(3, 3)))
+    rotated = les_transfer_orientation(rotation @ stress @ rotation.T,
+                                       rotation @ strain @ rotation.T, rotation @ normal)
+    for key in factors:
+        assert rotated[key] == pytest.approx(factors[key], abs=1e-8)
+
+
+def test_les_orientation_undefined_factors_are_nan():
+    normal = np.array([0., 0., 1.])
+    factors = les_transfer_orientation(np.zeros((3, 3)), np.eye(3), normal)
+    for key in ("horizontal_anisotropy", "cos_twice_principal_angle", "cos_principal_angle",
+                "cos_mixed_angle"):
+        assert np.isnan(factors[key])
+    assert factors["deviatoric_stress_magnitude"] == 0
+    assert factors["mixed_stress_magnitude"] == 0
+    indefinite = les_transfer_orientation(np.diag([1., -1., 0.]), np.diag([1., -1., 0.]), normal)
+    assert np.isnan(indefinite["horizontal_anisotropy"])
+    assert indefinite["cos_twice_principal_angle"] == pytest.approx(1.)
+    with pytest.raises(ValueError, match="unit"):
+        les_transfer_orientation(np.eye(3), np.eye(3), normal * 2)
 
 
 def test_row_normalized_filter_preserves_constants_but_not_global_mean():

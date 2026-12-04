@@ -6,6 +6,46 @@ from lossett.calc.group_increments import _normalize_group_result, _transport
 from lossett.filtering.group_kernels import heat_fiber_moments, mollifier_les_fiber_moments
 
 
+def les_transfer_decomposition(stress, velocity_gradient, radial_direction):
+    """Split the spherical stress-strain contraction using the local radial direction.
+
+    The gradient must be the full three-dimensional covariant velocity gradient,
+    including radial and curvature terms, expressed in the same Cartesian frame
+    as the stress and radial direction.
+    """
+    stress = np.asarray(stress, dtype=float)
+    gradient = np.asarray(velocity_gradient, dtype=float)
+    normal = np.asarray(radial_direction, dtype=float)
+    if (stress.ndim < 2 or stress.shape[-2:] != (3, 3) or stress.shape != gradient.shape
+            or normal.shape != stress.shape[:-2] + (3,)
+            or not all(np.all(np.isfinite(a)) for a in (stress, gradient, normal))):
+        raise ValueError("stress, gradient and radial direction must be finite and have matching shapes")
+    if not np.allclose(stress, np.swapaxes(stress, -1, -2), rtol=1e-12, atol=1e-12):
+        raise ValueError("stress must be symmetric")
+    if not np.allclose(np.linalg.norm(normal, axis=-1), 1, rtol=0, atol=1e-10):
+        raise ValueError("radial directions must be unit vectors")
+    projection = np.eye(3) - normal[..., :, None] * normal[..., None, :]
+    strain = (gradient + np.swapaxes(gradient, -1, -2)) / 2
+    stress_h = projection @ stress @ projection
+    strain_h = projection @ strain @ projection
+    kh = np.trace(stress_h, axis1=-2, axis2=-1) / 2
+    theta = np.trace(strain_h, axis1=-2, axis2=-1)
+    stress_dev = stress_h - kh[..., None, None] * projection
+    strain_dev = strain_h - theta[..., None, None] * projection / 2
+    stress_n = np.einsum("...ij,...j->...i", stress, normal)
+    strain_n = np.einsum("...ij,...j->...i", strain, normal)
+    tau_rr = np.sum(normal * stress_n, axis=-1)
+    strain_rr = np.sum(normal * strain_n, axis=-1)
+    stress_mixed = np.einsum("...ij,...j->...i", projection, stress_n)
+    strain_mixed = np.einsum("...ij,...j->...i", projection, strain_n)
+    return {
+        "horizontal_isotropic": -kh * theta,
+        "vertical_normal": -tau_rr * strain_rr,
+        "horizontal_deviatoric": -np.einsum("...ij,...ij->...", stress_dev, strain_dev),
+        "mixed": -2 * np.sum(stress_mixed * strain_mixed, axis=-1),
+    }
+
+
 def group_filter_shell(
     origin_direction, target_directions, vectors, tensors, solid_angle_weights,
     *, heat_time=None, mollifier_scale=None, fiber_tolerance=1e-9,
