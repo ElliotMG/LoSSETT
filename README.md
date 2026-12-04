@@ -442,6 +442,48 @@ The implementation is a correctness-oriented reference, not optimized for
 large grids. Even with compact support the pairwise cost can be substantial;
 never infer accuracy from the kernel-mass check alone.
 
+### Twelve-hour appendable transfer pilot
+
+`lossett.calc.transfer_block` provides a pilot NetCDF-4 writer for paired
+compact-filter transfer maps. `create_paired_block(path, template,
+block_start=...)` creates a new file from a single-map dataset produced by
+`paired_transfer_dataset`. `append_paired_block(path, dataset,
+g_support_radius_m=...)` adds one time, pressure and physical G-support
+combination. The three dimensions are unlimited: new coordinate values are
+appended in arrival order, rather than inserted into sorted order. Use
+`dataset.sortby("pressure")`, for example, when a sorted view is needed.
+Coordinates are matched exactly, so callers must use consistent pressure
+and support values.
+
+The pilot uses UTC intervals `(block_start, block_start + 12 hours]`,
+with starts aligned to 00 or 12 UTC. This matches the inspected DYAMOND
+archives: the 00 UTC archive supplies 03, 06, 09 and 12 UTC snapshots.
+Check the source convention before using this rule for a different dataset.
+The physical G-support radius indexes the scale dimension; the angular
+mollifier parameter is stored as an auxiliary `(pressure, g_support_radius)`
+coordinate because a given physical support can have different angular
+parameters at different reference-shell radii. H support and the
+dimensionalized mollifier parameter are recorded separately and are not
+equivalent Fourier wavelengths.
+
+`record_complete` is 1 only after the payload and per-record JSON metadata
+have been written and synced. Missing entries are incomplete, including
+combinations not calculated. Consumers must select or mask with
+`record_complete == 1`; partially written payloads can otherwise be visible.
+An incomplete payload can be retried if the file and coordinates remain
+intact, but a completed record cannot be overwritten. Per-record metadata includes the full input attributes and
+ancillary data such as reference profiles. Global calculation configuration,
+grid, component names, shell radii and kernel parameters must be consistent;
+different source paths are retained for individual records.
+
+Writes are serialized by a persistent `.lock` sidecar and nonblocking POSIX
+advisory locking. Every writer must cooperate with that lock, and the
+filesystem must support it. Do not remove the sidecar while the file is in
+use or read the file concurrently with a writer. This is a pilot: the
+completion marker enables retries after a handled write failure but does not
+make HDF5 transactional or guarantee recovery from a process crash,
+filesystem failure or corruption.
+
 ### Anti-aliased benchmark inputs
 
 `tools/preprocess_benchmark_fields.py` prepares global benchmark fields using
