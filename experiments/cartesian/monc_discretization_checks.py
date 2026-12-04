@@ -130,13 +130,23 @@ def _analytic_flux_divergence(velocity, grad, h, H, K, state):
     return np.stack(parts, axis=-1)
 
 
-def evaluate(levels, rho, dz, spacing, H, *, horizontal="spectral", vertical=3):
-    """Return full-grid terms for two identities, using the same represented field."""
+def evaluate(levels, rho, dz, spacing, H, *, horizontal="spectral", vertical=3,
+             center_gradient=None):
+    """Return full-grid terms for two identities, using the same represented field.
+
+    An optional independently reconstructed center gradient is used for local
+    terms; finite differences of fluxes still use the supplied level values.
+    """
     velocity = levels[3]
-    grad = np.empty(velocity.shape + (3,))
-    for j in range(2):
-        grad[..., j] = horizontal_derivative(velocity, j, spacing[j], horizontal)
-    grad[..., 2] = vertical_derivative(levels, dz, vertical)
+    if center_gradient is None:
+        grad = np.empty(velocity.shape + (3,))
+        for j in range(2):
+            grad[..., j] = horizontal_derivative(velocity, j, spacing[j], horizontal)
+        grad[..., 2] = vertical_derivative(levels, dz, vertical)
+    else:
+        grad = np.asarray(center_gradient, dtype=float)
+        if grad.shape != velocity.shape + (3,) or not np.all(np.isfinite(grad)):
+            raise ValueError("center_gradient must be finite and match the velocity grid")
     h = float(vertical_derivative(np.log(rho), dz, vertical))
     chi = np.trace(grad, axis1=-2, axis2=-1) + h * velocity[..., 2]
     nonlinear = np.einsum("...ij,...j->...i", grad, velocity)
@@ -201,7 +211,7 @@ def _time_dimension(data, variable, spatial_dimensions):
     return time_dim
 
 
-def load_monc(velocity_file, reference_file, time, height):
+def load_monc_staggered(velocity_file, reference_file, time, height):
     with xr.open_dataset(velocity_file, decode_timedelta=False) as data, \
             xr.open_dataset(reference_file, decode_timedelta=False) as reference:
         time_dim = _time_dimension(data, "u", ("x", "y", "zn"))
@@ -239,9 +249,16 @@ def load_monc(velocity_file, reference_file, time, height):
         if w_native.shape[0] != 8 or rho_z.shape != (8,) or np.any(rho <= 0) or np.any(rho_z <= 0):
             raise ValueError("invalid staggered fields or reference density")
         native_chi = _native_continuity(u, v, w_native, rho_z, rho, spacing, np.diff(z[lower[0]:lower[-1] + 2]))
-        w = (w_native[:-1] + w_native[1:]) / 2
-    if not all(np.all(np.isfinite(a)) for a in (u, v, w, rho, native_chi)):
+    if not all(np.all(np.isfinite(a)) for a in (u, v, w_native, rho, rho_z, native_chi)):
         raise ValueError("MONC fields must be finite")
+    return u, v, w_native, rho, rho_z, heights, spacing, native_chi
+
+
+def load_monc(velocity_file, reference_file, time, height):
+    u, v, w_native, rho, _, heights, spacing, native_chi = load_monc_staggered(
+        velocity_file, reference_file, time, height
+    )
+    w = (w_native[:-1] + w_native[1:]) / 2
     return u, v, w, rho, heights, spacing, native_chi
 
 

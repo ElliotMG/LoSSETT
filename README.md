@@ -99,6 +99,33 @@ project to a smaller periodic Fourier grid. The finest available derivative is
 a comparison reference, not a known exact derivative; float64 calculations
 cannot recover precision lost when the input was stored.
 
+`experiments/cartesian/monc_compatible_reconstruction.py` compares the
+existing scalar-level collocation with an experimental C-grid-compatible
+center reconstruction. The horizontal face-to-center Fourier multiplier
+makes the spectral horizontal divergence reproduce the native face
+differences; the vertical velocity and its derivative use the two bounding
+reference-mass fluxes. The reconstructed center divergence therefore equals
+the native divergence on the retained non-Nyquist modes, including any
+native continuity defect. `--horizontal-size` optionally projects the
+reconstruction to a smaller periodic grid after native-grid collocation.
+Horizontal-velocity vertical derivatives still
+require separate stencils and accuracy checks. This is a center-level
+property, not a globally divergence-free interpolation or evidence that the
+reconstruction is physically more accurate. Comparing its output with the
+baseline also changes the represented velocity, especially at high horizontal
+wavenumbers. Analytic identity closure is not an independent accuracy test.
+
+`experiments/cartesian/monc_compatible_identity.py` evaluates the full
+matched identity using an independently differenced vertical mass-weighted
+flux on one local reconstruction. It plots the terms, residual and step
+convergence and separates the flux contribution
+`Q3 = -div_rho(s_G(u,u,u))/4` from the remaining B and commutator fluxes.
+The commutator divergence is evaluated through its exact endpoint formula;
+`experiments/cartesian/monc_commutator_flux_check.py` independently constructs
+and differences that nonlocal flux at a selected point. These tests establish
+consistency for the reconstructed field, not accuracy of the physical
+velocity derivatives or convergence with the original vertical grid.
+
 ## Spherical vector filtering
 
 `lossett.filtering.spherical_vector_filter.filter_vector_field_tangent_normal`
