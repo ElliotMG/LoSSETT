@@ -766,6 +766,13 @@ can reuse their radial increment integrals when integrating multiple
 length scales, so single-scale timings do not establish a multi-scale
 speedup. The FFT field transforms are scale-independent in the prototype,
 but reusing them across scales has not been benchmarked.
+`experiments/group_filter/fft_increment_split.py` extends this prototype
+with the increment decomposition and three-shell radial reconstruction.
+It is experimental and does not calculate the matched LES transfer; its
+timings are therefore not a comparison of the complete paired workload.
+`experiments/group_filter/outer_increment_moments.py` contains a separate
+experimental moment-only accumulator for the outer radial-stencil levels;
+it has not been integrated into the production workflow.
 
 ## Installation
 
