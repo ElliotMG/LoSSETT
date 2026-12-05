@@ -781,6 +781,13 @@ Rounding each saved component independently can introduce small differences
 between the stored total and the sum of its stored components.
 Coordinate precision is unchanged.
 
+For one real n2560 DYAMOND field (00 UTC on 1 September 2020, 200 hPa,
+500 km G-support radius), rounding the float64 results to float32 gave a
+maximum absolute difference of `2.89e-8 m2 s-3` for the increment fields
+and `1.85e-9 m2 s-3` for the LES fields, across all five components.
+This post-processing check measures storage rounding for one case, not
+the numerical or scientific error of the calculations generally.
+
 ## Installation
 
 As a user: activate a suitable environment then pip install:
