@@ -224,6 +224,39 @@ raw kernel mass, total transfer, components and orientation factors.
 This dense implementation is expensive and is not an optimized production
 workflow.
 
+For the experimental harmonic LES backend,
+`experiments.group_filter.harmonic_les_orientation` writes the existing
+five-component transfer alongside its magnitude and orientation factors:
+
+```bash
+PYTHONPATH=src:. python -m experiments.group_filter.harmonic_les_orientation \
+  --input /path/to/filtered.nc --output /path/to/new-orientation.nc \
+  --lmax 287 --support-km 1000 --threads 8
+```
+
+The input has pressure levels 150, 200 and 250 hPa and the output is at
+200 hPa. The factors use the same filtered stress, full spherical velocity
+gradient, derivative option and output grid as the standard harmonic LES
+decomposition. The diagnostic recomputes the central derivative and checks
+the factorized total and each of the four components against the standard
+result. Equality is subject to floating-point rounding; the paired increment
+transfer is not factorized here.
+
+Horizontal-deviatoric transfer is
+`-2 * deviatoric_stress_magnitude * deviatoric_strain_magnitude * cos_twice_principal_angle`,
+and mixed transfer is
+`-2 * mixed_stress_magnitude * mixed_strain_magnitude * cos_mixed_angle`.
+The isotropic and vertical-normal terms use the saved horizontal energy
+and divergence, and vertical stress and strain, respectively. An undefined
+cosine is NaN when a corresponding magnitude is zero; that contraction is
+zero. The anisotropy ratio can also be undefined when horizontal energy is
+zero, even if the deviatoric stress is nonzero, so the reconstruction uses
+the saved stress magnitude directly.
+The cosines are stored rather than angles: the unoriented horizontal axes
+require `cos(2*phi)`, and the mixed vectors require `cos(theta)`. Individual
+angles can be derived when defined, but near-zero magnitudes make them
+ill-conditioned; averaging cosines is not the same as averaging angles.
+
 The CLI accepts the same velocity and global-grid conventions described
 below for the increment workflow. At least three ordered levels are needed:
 

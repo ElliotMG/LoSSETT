@@ -14,6 +14,50 @@ that supports NetCDF writes; large runs should use a batch allocation.
 | Cross-code | External FlowSieve horizontal Gaussian comparison, with native output and the connection-adjusted diagnostic reported separately. | Equivalent-work stage timings and an explicitly timed diagnostic; the native executable performs additional work and its projection is not timed. |
 | Reproducibility | Input preparation tools, configurable drivers, JSON/NetCDF results and provenance in the scaling and FlowSieve reports. | Consistent provenance, dependency and build configuration capture across all experiments and preprocessing steps. |
 
+## Cartesian benchmarks
+
+```bash
+PYTHONPATH=src:. python -m benchmarks.cartesian_manufactured \
+  --output-dir /path/to/new-cartesian-refinement --grids 16 32 64 \
+  --vertical-steps 0.4 0.2 0.1 0.05
+PYTHONPATH=src:. python -m benchmarks.cartesian_performance \
+  --output-dir /path/to/new-cartesian-performance --grids 32 64 128 --repetitions 3
+PYTHONPATH=src:. python -m benchmarks.cartesian_monc \
+  --velocity-file /path/to/monc-3d.nc --reference-file /path/to/monc-1d.nc \
+  --output-dir /path/to/new-cartesian-monc --time 21600 --height 980 \
+  --support-radius 800 --widths 3 5 7
+```
+
+The manufactured benchmark samples a fixed continuous periodic field on
+nested grids with fixed physical H support. The highest discrete grid is a
+comparison reference, not an exact horizontal solution. Its vertical
+experiment samples a continuous cubic profile at progressively smaller
+steps and compares each component with the analytic vertical derivative.
+It checks selected origins against direct displacement sums and verifies
+full-grid transfer and geometric-factor closure. Results are nondimensional.
+
+The performance benchmark runs the complete matched increment, LES and LES
+orientation workloads in fresh processes. It reports H-to-G kernel,
+increment, LES and orientation stage timings, whole-process wall time and
+peak RSS. LES includes filtered velocity, stress and gradient; orientation
+reuses that stress and gradient. Stage timings exclude validation, while
+process time includes startup, validation and output. The synthetic input
+is identical across repetitions for each grid; this is not a thread or
+distributed scaling benchmark.
+
+The MONC benchmark runs the existing compatible reconstruction, independent
+partition checks, matched increment and LES components and orientation
+factors for each specified vertical stencil width in separate processes.
+It records input checksums, configuration, per-process wall time and peak
+RSS, component closure and differences against the last specified width.
+That width is a comparison reference, not a known exact derivative or
+vertical-grid convergence. Orientation factors are on the threefold padded
+grid before nonlinear product projection; they do not factor the projected
+component maps pointwise. MONC process timing includes input preparation
+and additional identity checks, so it is not directly comparable to the
+isolated synthetic stage timings. Filesystem caches and node sharing are
+uncontrolled.
+
 ## Fixed-field convergence
 
 The [fixed-field driver](../experiments/group_filter/harmonic_fixed_field_convergence.py)

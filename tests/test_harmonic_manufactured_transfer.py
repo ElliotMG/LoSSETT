@@ -4,6 +4,7 @@ from scipy.integrate import quad
 
 from experiments.group_filter.harmonic_increment_filter import calculate_increment
 from experiments.group_filter.harmonic_les_filter import calculate_les
+from experiments.group_filter.harmonic_les_orientation import calculate_les_with_orientation
 from lossett.calc.group_filter import group_filter_shell
 
 
@@ -159,3 +160,41 @@ def test_three_dimensional_les_against_pairwise_filter_and_analytic_strain():
         np.testing.assert_allclose(tensors[row, col], pairwise["tensor"], rtol=0, atol=5e-8)
         np.testing.assert_allclose(transfer[row, col], expected, rtol=0, atol=5e-8)
     assert np.all(np.max(np.abs(references), axis=0) > 1e-4)
+
+
+@pytest.mark.parametrize("derivatives", ["spectral", "finite_difference"])
+def test_spherical_les_orientation_reconstructs_standard_components(derivatives):
+    latitude = np.linspace(-np.pi / 2, np.pi / 2, 17)
+    longitude = 0.37 + np.arange(32) * 2 * np.pi / 32
+    lat, lon = np.meshgrid(latitude, longitude, indexing="ij")
+    pressure = np.array([1., 2., 3.])
+    density = np.array([1.2, 1.3, 1.4])
+    radii = np.array([4.4, 4.2, 4.0])
+    amplitudes = np.array([0.8, 1., 1.2])[:, None, None]
+    u = amplitudes * (0.6 * np.cos(lat) - 0.3 * np.sin(lon))
+    v = amplitudes * (0.5 * np.sin(lat) * np.cos(lat) - 0.3 * np.sin(lat) * np.cos(lon))
+    w = amplitudes * (np.sin(lat) + 0.2 * np.cos(lat) * np.cos(lon))
+    options = dict(lmax=8, derivatives=derivatives)
+    expected = calculate_les(latitude, longitude, radii, pressure, density, 0.8,
+                             u, v, w, 0.7, **options)[0]
+    transfer, factors, reconstructed = calculate_les_with_orientation(
+        latitude, longitude, radii, pressure, density, 0.8, u, v, w, 0.7, **options)
+    np.testing.assert_array_equal(transfer, expected)
+    np.testing.assert_allclose(reconstructed, expected, rtol=2e-8, atol=1e-14)
+    assert np.all(np.max(np.abs(expected), axis=(0, 1)) > 1e-6)
+    assert np.isfinite(factors["cos_twice_principal_angle"]).any()
+    assert np.isfinite(factors["cos_mixed_angle"]).any()
+    assert "cos_principal_angle" not in factors
+
+
+def test_spherical_les_orientation_handles_undefined_angles():
+    latitude = np.linspace(-np.pi / 2, np.pi / 2, 17)
+    longitude = np.arange(32) * 2 * np.pi / 32
+    zero = np.zeros((3, len(latitude), len(longitude)))
+    transfer, factors, reconstructed = calculate_les_with_orientation(
+        latitude, longitude, [4.4, 4.2, 4.0], [1., 2., 3.], [1.2, 1.3, 1.4], 0.8,
+        zero, zero, zero, 0.7, lmax=8)
+    np.testing.assert_array_equal(reconstructed, transfer)
+    assert np.isnan(factors["horizontal_anisotropy"]).all()
+    assert np.isnan(factors["cos_twice_principal_angle"]).all()
+    assert np.isnan(factors["cos_mixed_angle"]).all()

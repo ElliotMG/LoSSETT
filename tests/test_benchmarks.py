@@ -5,12 +5,16 @@ import pytest
 import xarray as xr
 
 from benchmarks.flowsieve_horizontal import compare, prepare
+from benchmarks.cartesian_manufactured import main as cartesian_manufactured
+from benchmarks.cartesian_monc import main as cartesian_monc
+from benchmarks.cartesian_performance import main as cartesian_performance
 from benchmarks.fft_scaling import main as fft_scaling
 from benchmarks.harmonic_bandwidth import main as bandwidth_sweep
 from benchmarks.harmonic_scaling import main as harmonic_scaling
 from benchmarks.harmonic_vertical import main as vertical_sweep
 from benchmarks.pairwise_scaling import main as pairwise_scaling
 from experiments.group_filter.pairwise_pilot.dyamond_fast_maps import MapCalculator
+from experiments.group_filter.harmonic_les_orientation import main as harmonic_les_orientation
 from tests.test_harmonic_manufactured_transfer import radial_flow_reference
 
 
@@ -190,3 +194,115 @@ def test_full_backend_benchmarks_match_pairwise_reference(tmp_path, monkeypatch)
     harmonic_scaling()
     harmonic_report = json.loads((harmonic_dir / "summary.json").read_text())
     assert np.asarray(harmonic_report["records"][0]["reference_comparison"]["rms_difference"]).shape == (2, 5)
+
+
+def test_cartesian_manufactured_grid_and_vertical_refinement(tmp_path, monkeypatch):
+    output = tmp_path / "manufactured"
+    monkeypatch.setattr("sys.argv", ["benchmark", "--output-dir", str(output), "--grids", "16", "32", "64",
+                                    "--vertical-steps", "0.4", "0.2", "0.1"])
+    cartesian_manufactured()
+    report = json.loads((output / "summary.json").read_text())
+    assert [row["n"] for row in report["horizontal"]] == [16, 32, 64]
+    assert max(np.max(row["sampled_direct_max_abs_difference"]) for row in report["horizontal"]) < 1e-12
+    coarse, middle, finest = (
+        np.asarray(row["max_abs_difference_from_finest_grid"]) for row in report["horizontal"]
+    )
+    assert np.all(coarse > middle)
+    assert np.all(middle > finest)
+    for row in report["vertical"][1:]:
+        np.testing.assert_allclose(row["total_error_order"], [2., 2.], atol=1e-9)
+    with np.load(output / "fields.npz") as saved:
+        assert saved["vertical"].shape == (3, 2, 64, 64, 5)
+        assert np.any(saved["exact_vertical"] != 0)
+    with pytest.raises(FileExistsError):
+        cartesian_manufactured()
+
+
+def test_cartesian_performance_repeats_complete_workload(tmp_path, monkeypatch):
+    output = tmp_path / "performance"
+    monkeypatch.setattr("sys.argv", ["benchmark", "--output-dir", str(output), "--grids", "16",
+                                    "--repetitions", "2"])
+    cartesian_performance()
+    report = json.loads((output / "summary.json").read_text())
+    assert len(report["records"]) == 2
+    for row in report["records"]:
+        assert row["peak_rss_kib"] > 0
+        assert all(row["stages"][key] > 0 for key in
+                   ("matched_kernel_seconds", "increment_seconds", "les_seconds", "orientation_seconds"))
+        with np.load(row["output"]) as saved:
+            assert saved["transfer"].shape == (2, 16, 16, 5)
+            assert "cos_twice_principal_angle" in saved
+
+
+def test_cartesian_monc_benchmark_compares_stencils(tmp_path, monkeypatch):
+    rng = np.random.default_rng(42)
+    z = np.arange(9, dtype=float)
+    zn = z - 0.5
+    data = xr.Dataset(
+        {name: (("time", "x", "y", "zn" if name != "w" else "z"),
+                rng.normal(size=(1, 8, 8, 9))) for name in ("u", "v", "w")},
+        coords={"time": [0.], "z": z, "zn": zn},
+    )
+    data["options_database"] = (("option", "kvp"), np.array(
+        [[b"dxx", b"1"], [b"dyy", b"1"]], dtype="S3"))
+    reference = xr.Dataset(
+        {"rho": (("time", "z"), np.exp(-0.02 * z)[None, :]),
+         "rhon": (("time", "zn"), np.exp(-0.02 * zn)[None, :])},
+        coords={"time": [0.], "z": z, "zn": zn},
+    )
+    source, ref_path, output = tmp_path / "velocity.nc", tmp_path / "ref.nc", tmp_path / "monc"
+    data.to_netcdf(source)
+    reference.to_netcdf(ref_path)
+    monkeypatch.setattr("sys.argv", ["benchmark", "--velocity-file", str(source), "--reference-file", str(ref_path),
+                                    "--output-dir", str(output), "--time", "0", "--height", "3.5",
+                                    "--support-radius", "1.5", "--horizontal-size", "4", "--widths", "3", "5"])
+    cartesian_monc()
+    report = json.loads((output / "summary.json").read_text())
+    assert report["reference_width"] == 5
+    assert len(report["records"]) == 2
+    assert np.max(report["records"][0]["max_abs_difference_from_last_width"]) > 0
+    assert np.max(report["records"][1]["max_abs_difference_from_last_width"]) == 0
+    for row in report["records"]:
+        assert row["metrics"]["peak_rss_kib"] > 0
+        assert row["metrics"]["four_part"]["les_sum_error_rms"] < 1e-10
+        with np.load(row["output"]) as saved:
+            assert "orientation_cos_twice_principal_angle" in saved
+
+
+def test_spherical_orientation_cli_saves_reconstructible_factors(tmp_path, monkeypatch):
+    lat = np.linspace(-np.pi / 2, np.pi / 2, 17)
+    lon = np.arange(32) * 2 * np.pi / 32
+    latitude, longitude = np.meshgrid(lat, lon, indexing="ij")
+    factors = np.array([0.8, 1., 1.2])[:, None, None]
+    fields = {
+        "u": factors * (np.cos(latitude) - 0.3 * np.sin(longitude)),
+        "v": factors * (np.sin(latitude) * np.cos(latitude) - 0.3 * np.sin(latitude) * np.cos(longitude)),
+        "w": factors * (np.sin(latitude) + 0.2 * np.cos(latitude) * np.cos(longitude)),
+    }
+    source, output = tmp_path / "input.nc", tmp_path / "orientation.nc"
+    xr.Dataset(
+        {name: (("time", "pressure", "latitude", "longitude"), values[None])
+         for name, values in fields.items()},
+        coords={"time": [np.datetime64("2020-09-01")], "pressure": [150., 200., 250.],
+                "latitude": np.rad2deg(lat), "longitude": np.rad2deg(lon)},
+    ).to_netcdf(source)
+    monkeypatch.setattr("sys.argv", ["orientation", "--input", str(source), "--output", str(output),
+                                    "--lmax", "8", "--support-km", "16000"])
+    harmonic_les_orientation()
+    with xr.open_dataset(output) as saved:
+        np.testing.assert_allclose(saved.transfer, saved.factorized_transfer, rtol=2e-8, atol=1e-14)
+        assert saved.transfer.shape == (17, 32, 5)
+        assert "cos_twice_principal_angle" in saved
+        assert "cos_mixed_angle" in saved
+        assert "cos_principal_angle" not in saved
+        dev_magnitude = saved.deviatoric_stress_magnitude.values * saved.deviatoric_strain_magnitude.values
+        mixed_magnitude = saved.mixed_stress_magnitude.values * saved.mixed_strain_magnitude.values
+        parts = np.stack((
+            -saved.horizontal_energy.values * saved.horizontal_divergence.values,
+            np.where(dev_magnitude == 0, 0, -2 * dev_magnitude * saved.cos_twice_principal_angle.values),
+            -saved.vertical_stress.values * saved.vertical_strain.values,
+            np.where(mixed_magnitude == 0, 0, -2 * mixed_magnitude * saved.cos_mixed_angle.values),
+        ), axis=-1)
+        np.testing.assert_allclose(parts, saved.transfer.values[..., 1:], rtol=2e-8, atol=1e-14)
+    with pytest.raises(FileExistsError):
+        harmonic_les_orientation()
