@@ -841,6 +841,10 @@ convergence in input information or output bandwidth; the pairwise sums
 also retain nonlinear moments that the harmonic outputs truncate.
 Optionally, `--input-lmax` sets a lower fixed-field degree than `--lmax`,
 allowing a separate study of output-bandwidth effects on the same field.
+Use repeated `--origin LAT LON` options to choose sampled pairwise locations;
+each is snapped to a base-grid node shared by all nested grids.
+The increment validator uses physical-space quadrature for the kernel moments,
+independently of the harmonic filter's spectral multipliers.
 See [benchmarks/README.md](benchmarks/README.md) for the benchmark suite,
 including repeated thread scaling and an external FlowSieve comparison.
 

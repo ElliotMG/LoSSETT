@@ -23,6 +23,22 @@ from lossett.calc.group_increments import hydrostatic_radius
 from tools.benchmark_real_fields import standard_atmosphere
 
 
+DEFAULT_ORIGINS = ((-34.5, -70.875), (0., 0.), (45., -45.),
+                   (87., 0.), (-90., 0.), (90., 0.))
+
+
+def nearest_origins(latitude, longitude, requested):
+    """Resolve requested degrees to common nodes of the base grid."""
+    origins = []
+    for target_lat, target_lon in requested:
+        if not np.isfinite(target_lat) or not np.isfinite(target_lon) or abs(target_lat) > 90:
+            raise ValueError("sample origins must be finite and latitude within [-90, 90]")
+        row = np.argmin(np.abs(latitude - np.deg2rad(target_lat)))
+        col = np.argmin(np.abs(np.angle(np.exp(1j * (longitude - np.deg2rad(target_lon))))))
+        origins.append((float(np.rad2deg(latitude[row])), float(np.rad2deg(longitude[col]))))
+    return origins
+
+
 def project_field(field, lmax, threads):
     """Project all levels once, preserving spin-1 and spin-0 coefficients."""
     lat, lon = _validate_grid(np.deg2rad(field.latitude.values), np.deg2rad(field.longitude.values),
@@ -83,6 +99,8 @@ def main():
     parser.add_argument("--factors", type=int, nargs="+", default=[1, 2, 4])
     parser.add_argument("--support-km", type=float, default=2000.)
     parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument("--origin", type=float, nargs=2, action="append", metavar=("LAT", "LON"),
+                        help="pairwise sample origin in degrees; may be supplied more than once")
     args = parser.parse_args()
     input_lmax = args.lmax if args.input_lmax is None else args.input_lmax
     if input_lmax < 2 or input_lmax > args.lmax:
@@ -100,14 +118,8 @@ def main():
     base_lat = np.linspace(-np.pi / 2, np.pi / 2, args.base_nlat)
     base_lon = lon0 + np.arange(args.base_nlon) * 2 * np.pi / args.base_nlon
     _validate_grid(base_lat, base_lon, args.lmax, args.threads, 2)
-    origin_arguments, common_origins = [], []
-    for target_lat, target_lon in ((-34.5, -70.875), (0., 0.), (45., -45.),
-                                   (87., 0.), (-90., 0.), (90., 0.)):
-        row = np.argmin(np.abs(base_lat - np.deg2rad(target_lat)))
-        col = np.argmin(np.abs(np.angle(np.exp(1j * (base_lon - np.deg2rad(target_lon))))))
-        origin = (float(np.rad2deg(base_lat[row])), float(np.rad2deg(base_lon[col])))
-        common_origins.append(origin)
-        origin_arguments.extend(("--origin", str(origin[0]), str(origin[1])))
+    common_origins = nearest_origins(base_lat, base_lon, args.origin or DEFAULT_ORIGINS)
+    origin_arguments = [value for lat, lon in common_origins for value in ("--origin", str(lat), str(lon))]
     pressure = np.asarray(field.pressure.values, dtype=float) * 100
     density, height, gravity = standard_atmosphere(pressure)
     radii = hydrostatic_radius(pressure, density, gravity, 6371000. + height[0])

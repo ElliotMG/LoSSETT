@@ -1,8 +1,9 @@
 import numpy as np
+import pytest
 import xarray as xr
 
 from experiments.group_filter.harmonic_fixed_field_convergence import (
-    difference_metrics, project_field, synthesize_field,
+    difference_metrics, nearest_origins, project_field, synthesize_field,
 )
 from experiments.group_filter.harmonic_increment_filter import calculate_increment
 from experiments.group_filter.harmonic_les_filter import calculate_les
@@ -57,3 +58,12 @@ def test_difference_metrics_use_spherical_area_weights():
     expected = np.sqrt(np.sin(np.pi / 8))
     np.testing.assert_allclose(metrics["global"]["area_weighted_rms"], expected)
     assert np.max(metrics["poles_max_abs"]) == 0
+
+
+def test_requested_origins_use_nearest_base_grid_nodes_and_wrap_longitude():
+    lat = np.deg2rad(np.arange(-90, 91, 30))
+    lon = np.deg2rad(np.arange(0, 360, 45))
+    np.testing.assert_allclose(nearest_origins(lat, lon, [(44, -44), (-62, 91)]),
+                               [(30, 315), (-60, 90)], atol=1e-12)
+    with pytest.raises(ValueError, match="sample origins"):
+        nearest_origins(lat, lon, [(91, 0)])

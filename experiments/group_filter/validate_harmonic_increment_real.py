@@ -15,7 +15,7 @@ from experiments.group_filter.fft_increment_split import reconstruct_increment
 from experiments.group_filter.harmonic_derivatives import spectral_shell_fields
 from lossett.calc.compute_group_increments import _solid_angles
 from lossett.calc.group_increments import _group_increment_shell, _validate_group_targets, hydrostatic_radius
-from lossett.filtering.group_kernels import mollifier_fiber_moments
+from lossett.filtering.group_kernels import mollifier_fiber_moments_quadrature
 from tools.benchmark_real_fields import standard_atmosphere
 
 
@@ -83,7 +83,7 @@ def main():
         for start_index in range(0, len(selected), args.chunk_size):
             indices = selected[start_index:start_index + args.chunk_size]
             mu = np.clip(direction[indices] @ origin, -1, 1)
-            fiber_moments = mollifier_fiber_moments(mu, scale)
+            fiber_moments = mollifier_fiber_moments_quadrature(mu, scale)
             for level, (direction, velocity, grad, gradw) in enumerate(flat):
                 value = _group_increment_shell(
                     origin, shells[level][1][row, col], direction[indices], velocity[indices], grad[indices],
@@ -117,8 +117,9 @@ def main():
               "g_support_m": support, "component_order": list(COMPONENTS), "origins": records,
               "elapsed_seconds": time.perf_counter() - start, "host": socket.gethostname(),
               "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
-              "note": "The input projection and spectral derivatives match; pairwise uses cell quadrature "
-                      "and native-grid products, harmonic uses dealiased projected products."}
+              "note": "The input projection and spectral derivatives match; pairwise uses physical-space "
+                      "kernel-moment quadrature, cell quadrature and native-grid products; harmonic uses "
+                      "dealiased projected products."}
     with args.output.open("x") as stream:
         json.dump(output, stream, indent=2)
         stream.write("\n")

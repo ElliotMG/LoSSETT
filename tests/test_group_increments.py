@@ -835,7 +835,7 @@ def test_recurrence_spectral_coefficients_match_dense_legendre_matrix():
     np.testing.assert_allclose(_mollifier_spectral_coefficients(scale, degree), expected, rtol=1e-9, atol=1e-14)
 
 
-@pytest.mark.parametrize("radius_km", [4000., 1000.])
+@pytest.mark.parametrize("radius_km", [4000., 1000., 250.])
 def test_quadrature_moments_match_spectral_builder(radius_km):
     scale = radius_km * 1e3 / (4 * 6382758.772639869)
     mu = np.cos(np.linspace(0, 4 * scale * 1.02, 60))
