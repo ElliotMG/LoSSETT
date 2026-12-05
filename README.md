@@ -774,6 +774,13 @@ timings are therefore not a comparison of the complete paired workload.
 experimental moment-only accumulator for the outer radial-stencil levels;
 it has not been integrated into the production workflow.
 
+The experimental `benchmark_harmonic_paired.py` saves transfer fields as
+float32 by default, while calculations and reference comparisons remain in
+float64. Use `--output-dtype float64` to retain full output precision.
+Rounding each saved component independently can introduce small differences
+between the stored total and the sum of its stored components.
+Coordinate precision is unchanged.
+
 ## Installation
 
 As a user: activate a suitable environment then pip install:

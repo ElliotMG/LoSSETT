@@ -27,6 +27,8 @@ def main():
     parser.add_argument("--increment-output-lmax", type=int)
     parser.add_argument("--support-km", type=float, default=1000.)
     parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument("--output-dtype", choices=("float32", "float64"), default="float32",
+                        help="precision of stored transfer fields (default: float32; calculations stay float64)")
     args = parser.parse_args()
     metrics_path = args.output.with_suffix(".json")
     if args.output.exists() or metrics_path.exists():
@@ -56,8 +58,17 @@ def main():
                         scale, lmax=args.lmax, threads=args.threads)[0]
     methods["les_wall_seconds"] = time.perf_counter() - start
     values = np.stack((increment, les))
+    if not np.isfinite(values).all():
+        raise ArithmeticError("transfer contains nonfinite values")
+    if args.output_dtype == "float32":
+        limit = np.finfo(np.float32).max
+        if np.min(values) < -limit or np.max(values) > limit:
+            raise OverflowError("transfer values exceed the float32 range")
+        output_values = values.astype(np.float32)
+    else:
+        output_values = values
     output = xr.Dataset(
-        {"transfer": (("formulation", "latitude", "longitude", "component"), values, {"units": "m2 s-3"})},
+        {"transfer": (("formulation", "latitude", "longitude", "component"), output_values, {"units": "m2 s-3"})},
         coords={"formulation": ["increment", "les"], "latitude": field.latitude.values,
                 "longitude": field.longitude.values, "component": list(COMPONENTS)},
         attrs={"source": str(args.input), "time_utc": str(field.time.values),
@@ -67,6 +78,7 @@ def main():
                "increment_output_projection_lmax": (
                    args.lmax if args.increment_output_lmax is None else args.increment_output_lmax),
                "normalization": "continuous", "sign_convention": "positive is downscale",
+               "transfer_output_dtype": args.output_dtype,
                "horizontal_derivatives": "spectral", "radial_derivative": "pressure-level finite difference"},
     )
     comparison = {}
@@ -99,13 +111,16 @@ def main():
     start = time.perf_counter()
     output.to_netcdf(args.output, mode="x")
     with xr.open_dataset(args.output) as saved:
-        np.testing.assert_array_equal(saved.transfer.values, values)
+        if saved.transfer.dtype != output_values.dtype:
+            raise TypeError(f"saved transfer dtype {saved.transfer.dtype} differs from {output_values.dtype}")
+        np.testing.assert_array_equal(saved.transfer.values, output_values)
     metrics = {"setup_wall_seconds": setup_wall, **methods,
                "compute_wall_seconds": sum(methods.values()), "output_wall_seconds": time.perf_counter() - start,
                "elapsed_after_imports_seconds": time.perf_counter() - wall,
                "process_cpu_seconds": time.process_time() - cpu,
                "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                "formulation_order": ["increment", "les"], "component_order": list(COMPONENTS),
+               "transfer_output_dtype": args.output_dtype,
                "lmax": args.lmax, "increment_output_lmax": (
                    args.lmax if args.increment_output_lmax is None else args.increment_output_lmax),
                "input": str(args.input), **comparison,

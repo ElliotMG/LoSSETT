@@ -181,6 +181,65 @@ def test_paired_benchmark_saves_both_decompositions(tmp_path, monkeypatch):
         assert result.transfer.shape == (2, len(lat), len(lon), 5)
 
 
+@pytest.mark.parametrize(("option", "dtype"), [([], np.float32), (["--output-dtype", "float64"], np.float64)])
+def test_paired_benchmark_output_precision(tmp_path, monkeypatch, option, dtype):
+    lat, lon, _, _, _ = grid(17, 32)
+    shape = (1, 3, len(lat), len(lon))
+    coordinates = {"time": [np.datetime64("2020-09-01")], "pressure": [150., 200., 250.],
+                   "latitude": np.rad2deg(lat), "longitude": np.rad2deg(lon)}
+    dimensions = ("time", "pressure", "latitude", "longitude")
+    source, reference, output = tmp_path / "input.nc", tmp_path / "reference.nc", tmp_path / "output.nc"
+    xr.Dataset({name: (dimensions, np.zeros(shape)) for name in ("u", "v", "w")},
+               coords=coordinates).to_netcdf(source)
+    result_shape = (len(lat), len(lon), 5)
+    value = 1.000000000123
+    increment = np.full(result_shape, value)
+    les = np.full(result_shape, -value)
+    monkeypatch.setattr("experiments.group_filter.benchmark_harmonic_paired.calculate_increment",
+                        lambda *args, **kwargs: increment)
+    monkeypatch.setattr("experiments.group_filter.benchmark_harmonic_paired.calculate_les",
+                        lambda *args, **kwargs: (les, None, None))
+    components = ["total", "horizontal_isotropic", "horizontal_deviatoric", "vertical_normal", "mixed"]
+    xr.Dataset({"transfer": (("formulation", "latitude", "longitude", "component"),
+                             np.zeros((2, *result_shape)))},
+               coords={"formulation": ["increment", "les"], "latitude": coordinates["latitude"],
+                       "longitude": coordinates["longitude"], "component": components},
+               attrs={"source": str(source), "time_utc": "2020-09-01", "pressure_pa": 20000.,
+                      "g_support_radius_m": 16000000., "normalization": "none"}).to_netcdf(reference)
+    monkeypatch.setattr("sys.argv", ["benchmark", "--input", str(source), "--reference", str(reference),
+                                    "--output", str(output), "--lmax", "6", "--support-km", "16000", *option])
+    benchmark_paired()
+    with xr.open_dataset(output) as saved:
+        assert saved.transfer.dtype == dtype
+        assert saved.attrs["transfer_output_dtype"] == np.dtype(dtype).name
+        np.testing.assert_array_equal(saved.transfer.values, np.stack((increment, les)).astype(dtype))
+        np.testing.assert_array_equal(saved.latitude.values, coordinates["latitude"])
+        np.testing.assert_array_equal(saved.longitude.values, coordinates["longitude"])
+    report = json.loads(output.with_suffix(".json").read_text())
+    assert report["transfer_output_dtype"] == np.dtype(dtype).name
+    assert report["max_absolute_difference"][0][0] == value
+
+
+def test_paired_benchmark_rejects_float32_overflow(tmp_path, monkeypatch):
+    lat, lon, _, _, _ = grid(17, 32)
+    shape = (1, 3, len(lat), len(lon))
+    dimensions = ("time", "pressure", "latitude", "longitude")
+    coords = {"time": [np.datetime64("2020-09-01")], "pressure": [150., 200., 250.],
+              "latitude": np.rad2deg(lat), "longitude": np.rad2deg(lon)}
+    source, output = tmp_path / "input.nc", tmp_path / "output.nc"
+    xr.Dataset({name: (dimensions, np.zeros(shape)) for name in ("u", "v", "w")},
+               coords=coords).to_netcdf(source)
+    values = np.full((len(lat), len(lon), 5), float(np.finfo(np.float32).max)*2)
+    monkeypatch.setattr("experiments.group_filter.benchmark_harmonic_paired.calculate_increment",
+                        lambda *args, **kwargs: values)
+    monkeypatch.setattr("experiments.group_filter.benchmark_harmonic_paired.calculate_les",
+                        lambda *args, **kwargs: (values, None, None))
+    monkeypatch.setattr("sys.argv", ["benchmark", "--input", str(source), "--output", str(output), "--lmax", "6"])
+    with pytest.raises(OverflowError, match="float32 range"):
+        benchmark_paired()
+    assert not output.exists()
+
+
 def test_matched_benchmark_records_both_methods(tmp_path, monkeypatch):
     lat, lon, _, _, _ = grid(17, 32)
     shape = (1, 3, len(lat), len(lon))
