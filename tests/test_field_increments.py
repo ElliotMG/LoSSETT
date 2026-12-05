@@ -102,7 +102,7 @@ def test_constant_velocity_field():
     u = np.full((4, 8), 10.0)
     v = np.full((4, 8), -3.0)
 
-    du3 = compute_delta_u_cubed(
+    du3, du3_vertical = compute_delta_u_cubed(
         u=u,
         v=v,
         u0=10.0,
@@ -120,6 +120,7 @@ def test_constant_velocity_field():
         exact,
         atol=ATOL_EXACT,
     )
+    assert du3_vertical is None
 
 # compute_du3_angular_integral_subset
 
@@ -127,16 +128,19 @@ def test_global_equals_subset_uniform():
 
     u, v, u0, v0, geom_chunk, active_indices, nbins = synthetic_geometry()
 
-    result_global = compute_du3_angular_integral_global(
+    result_global, vertical_global = compute_du3_angular_integral_global(
         u, v, u0, v0, geom_chunk, nbins
     )
 
-    result_subset = compute_du3_angular_integral_subset(
+    result_subset, vertical_subset = compute_du3_angular_integral_subset(
         u, v, u0, v0,
         geom_chunk,
         active_indices,
         nbins,
+        lon_shift=0,
     )
+    assert vertical_global is None
+    assert vertical_subset is None
 
     np.testing.assert_allclose(
         result_global,
@@ -149,7 +153,7 @@ def test_global_equals_subset_weighted():
 
     u, v, u0, v0, geom_chunk, active_indices, nbins = synthetic_geometry()
 
-    result_global = compute_du3_angular_integral_global(
+    result_global, vertical_global = compute_du3_angular_integral_global(
         u,
         v,
         u0,
@@ -159,7 +163,7 @@ def test_global_equals_subset_weighted():
         use_angular_weights=True,
     )
 
-    result_subset = compute_du3_angular_integral_subset(
+    result_subset, vertical_subset = compute_du3_angular_integral_subset(
         u,
         v,
         u0,
@@ -167,8 +171,11 @@ def test_global_equals_subset_weighted():
         geom_chunk,
         active_indices,
         nbins,
+        lon_shift=0,
         use_angular_weights=True,
     )
+    assert vertical_global is None
+    assert vertical_subset is None
 
     np.testing.assert_allclose(
         result_global,

@@ -201,6 +201,13 @@ Select exactly one kernel:
   mollifier. The scale is in radians and must be less than `pi/2`; the
   increment kernel is not the original mollifier.
 
+For the matched mollifier, `fiber_tolerance` controls a peak-scaled spectral
+convergence check independent of the requested target chunk, not a local
+relative error at every endpoint. The coefficient-change and tail checks
+are convergence indicators, not a rigorous bound on the uncomputed tail.
+If they do not pass, the moment routine raises rather than silently accepting
+the result; physical-space moment quadrature is available separately.
+
 `lossett.calc.group_filter.group_filter_shell` applies the matching LES
 filter H to vectors and general rank-two tensors. To compute the coherent
 LES stress, supply the target velocity and its outer product, then subtract

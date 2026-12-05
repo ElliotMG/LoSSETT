@@ -194,9 +194,13 @@ def mollifier_fiber_moments(mu, angular_scale, *, tolerance=1e-9, max_degree=163
     The mollifier is exp(-1/(1-(theta/(2*angular_scale))**2)) inside
     theta < 2*angular_scale, and zero outside. Its matched group filter G
     has the squared scalar degree multipliers of H. Angular scale is radians.
-    Successive spectral and integration refinements must agree.
+    Convergence is measured against the central kernel peak (with a floor of
+    one), independently of the requested endpoints. This is an absolute
+    peak-scaled tolerance, not a relative tolerance at each endpoint.
     """
     mu = np.asarray(mu, dtype=float)
+    if mu.size == 0:
+        raise ValueError("mu must contain at least one endpoint")
     if not np.all(np.isfinite(mu)) or np.any((mu < -1) | (mu > 1)):
         raise ValueError("mu must be finite and between -1 and 1")
     if not np.isfinite(angular_scale) or not 0 < angular_scale < np.pi / 2:
@@ -210,21 +214,25 @@ def mollifier_fiber_moments(mu, angular_scale, *, tolerance=1e-9, max_degree=163
     while degree <= max_degree:
         coeff = _mollifier_spectral_coefficients(angular_scale, degree)
         normalized = coeff / (4 * np.pi)
-        half = (1 + flat) / 2
-        # Jacobi factors are the spin-one and spin-two rotation matrix elements.
-        current = np.stack((
-            np.polynomial.legendre.legval(flat, normalized),
-            half * _jacobi_series(flat, normalized, 2, 1),
-            half**2 * _jacobi_series(flat, normalized, 4, 2),
-        ))
         if previous is not None:
-            scale = max(float(np.max(np.abs(current))), 1.0)
+            scale = max(float(np.sum(normalized)), 1.0)
+            coefficient_change = (
+                np.sum(np.abs(normalized[:previous.size] - previous))
+                + np.sum(np.abs(normalized[previous.size:]))
+            )
             tail_indicator = np.sum(coeff[-degree // 4:] * (2 * np.arange(degree + 1)[-degree // 4:] + 1)) / (4 * np.pi)
-            if np.max(np.abs(current - previous)) <= tolerance * scale and tail_indicator <= tolerance * scale:
+            if coefficient_change <= tolerance * scale and tail_indicator <= tolerance * scale:
+                half = (1 + flat) / 2
+                # The spin-zero, spin-one and spin-two basis functions have magnitude at most one.
+                current = np.stack((
+                    np.polynomial.legendre.legval(flat, normalized),
+                    half * _jacobi_series(flat, normalized, 2, 1),
+                    half**2 * _jacobi_series(flat, normalized, 4, 2),
+                ))
                 if 4 * angular_scale < np.pi:
                     current[:, flat < np.cos(4 * angular_scale)] = 0
                 return tuple(component.reshape(original_shape) for component in current)
-        previous = current
+        previous = normalized
         degree *= 2
     raise ValueError(
         "mollifier group moments did not converge; increase max_degree or use "

@@ -844,6 +844,21 @@ def test_quadrature_moments_match_spectral_builder(radius_km):
     np.testing.assert_allclose(quadrature, spectral, rtol=0, atol=1e-9 * spectral[0, 0])
 
 
+def test_spectral_moment_convergence_is_independent_of_sample_chunk():
+    scale = 250e3 / (4 * 6382758.772639869)
+    edge = np.cos(4 * scale * np.linspace(0.62, 1.02, 40))
+    isolated = np.asarray(mollifier_fiber_moments(edge, scale))
+    with_center = np.asarray(mollifier_fiber_moments(np.r_[1., edge], scale))
+    np.testing.assert_array_equal(isolated, with_center[:, 1:])
+    quadrature = np.asarray(mollifier_fiber_moments_quadrature(edge, scale))
+    np.testing.assert_allclose(isolated, quadrature, rtol=0, atol=1e-9 * with_center[0, 0])
+    assert np.all(isolated[:, edge < np.cos(4 * scale)] == 0)
+    with pytest.raises(ValueError, match="did not converge"):
+        mollifier_fiber_moments(edge, scale, max_degree=1024)
+    with pytest.raises(ValueError, match="at least one endpoint"):
+        mollifier_fiber_moments([], scale)
+
+
 def test_quadrature_moments_reach_supports_beyond_the_spectral_default():
     scale = 25e3 / (4 * 6382758.772639869)
     distance, weights = leggauss(300)
