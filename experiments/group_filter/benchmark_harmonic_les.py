@@ -25,6 +25,7 @@ def main():
     parser.add_argument("--lmax", type=int, required=True)
     parser.add_argument("--support-km", type=float, default=1000.)
     parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument("--derivatives", choices=("spectral", "finite_difference"), default="spectral")
     args = parser.parse_args()
     metrics_path = args.output.with_suffix(".json")
     if args.output.exists() or metrics_path.exists():
@@ -46,7 +47,8 @@ def main():
     compute_wall, compute_cpu = time.perf_counter(), time.process_time()
     transfer, vectors, tensor = calculate_les(
         latitude, longitude, radii, pressure, density, gravity, *fields,
-        args.support_km * 1000 / (4 * radii[1]), lmax=args.lmax, threads=args.threads)
+        args.support_km * 1000 / (4 * radii[1]), lmax=args.lmax, threads=args.threads,
+        derivatives=args.derivatives)
     compute = {"wall_seconds": time.perf_counter() - compute_wall,
                "cpu_seconds": time.process_time() - compute_cpu}
     output = xr.Dataset(
@@ -63,7 +65,8 @@ def main():
                "h_support_radius_m": args.support_km * 500, "input_projection_lmax": args.lmax,
                "product_analysis_lmax": 2 * args.lmax, "output_projection_lmax": args.lmax,
                "normalization": "continuous", "sign_convention": "positive is downscale",
-               "method": "harmonic LES, dealiased velocity product; finite-difference derivatives"},
+               "method": "harmonic LES, dealiased velocity product",
+               "horizontal_derivatives": args.derivatives, "radial_derivative": "pressure-level finite difference"},
     )
     with xr.open_dataset(args.reference) as reference:
         for key in ("latitude", "longitude"):
@@ -97,7 +100,8 @@ def main():
                "component_order": list(COMPONENTS), "max_absolute_difference": max_abs.tolist(),
                "rms_difference": rms.tolist(), "reference_absolute_peak": peak.tolist(),
                "max_difference_over_reference_peak": relative,
-               "lmax": args.lmax, "input": str(args.input), "reference": str(args.reference),
+               "lmax": args.lmax, "horizontal_derivatives": args.derivatives,
+               "input": str(args.input), "reference": str(args.reference),
                "host": socket.gethostname(), "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
                "note": "Differences compare distinct spectral and discrete-quadrature operators; "
                        "no error threshold or equivalence claim is implied."}

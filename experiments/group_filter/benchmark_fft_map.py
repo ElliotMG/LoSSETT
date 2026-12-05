@@ -28,7 +28,7 @@ COMPONENTS = ("total", "horizontal_isotropic", "horizontal_deviatoric", "vertica
 
 
 def calculate_map(latitude, longitude, radii, pressure, density, gravity, shells, scale, *,
-                  progress=False, kernel_cache=None):
+                  progress=False, kernel_cache=None, shell_fields=latlon_shell_fields):
     """Calculate both formulations using freshly built or validated cached kernels."""
     nlat, nlon = len(latitude), len(longitude)
     weights = _solid_angles(latitude, longitude)
@@ -82,7 +82,8 @@ def calculate_map(latitude, longitude, radii, pressure, density, gravity, shells
                 masses[1, row] = mass
         if progress and (row % 20 == 0 or row == nlat - 1):
             print(f"row {row}/{nlat - 1}, {time.perf_counter() - start:.1f}s", flush=True)
-    result[1] = reconstruct_les(latitude, longitude, radii, pressure, density, gravity, filtered, tensors)
+    result[1] = reconstruct_les(latitude, longitude, radii, pressure, density, gravity, filtered, tensors,
+                                shell_fields=shell_fields)
     for row in (0, nlat - 1):
         if np.isclose(abs(latitude[row]), np.pi / 2, rtol=0, atol=1e-14):
             result[:, row, 1:] = result[:, row, :1]

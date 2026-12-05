@@ -66,7 +66,8 @@ def evaluate_les_row(fields, row, target_rows, kernels):
     return vector, tensor, mass
 
 
-def reconstruct_les(latitude, longitude, radii, pressure, density, gravity, vectors, tensors):
+def reconstruct_les(latitude, longitude, radii, pressure, density, gravity, vectors, tensors, *,
+                    shell_fields=latlon_shell_fields):
     """Reconstruct total and four LES parts using the pressure-level stencil."""
     latitude, longitude = np.asarray(latitude), np.asarray(longitude)
     radii, pressure, density = np.asarray(radii), np.asarray(pressure), np.asarray(density)
@@ -86,7 +87,7 @@ def reconstruct_les(latitude, longitude, radii, pressure, density, gravity, vect
     u = np.sum(middle * east, axis=-1)
     v = np.sum(middle * north, axis=-1)
     w = np.sum(middle * normal, axis=-1)
-    normal, middle, horizontal, gradw = latlon_shell_fields(latitude, longitude, u, v, w, radius=radii[1])
+    normal, middle, horizontal, gradw = shell_fields(latitude, longitude, u, v, w, radius=radii[1])
     radial = np.gradient(vectors, pressure, axis=0, edge_order=2)[1] * (-density[1] * gravity)
     gradient = full_velocity_gradient(normal, middle, horizontal, gradw, radial, radii[1])
     stress = (tensors + np.swapaxes(tensors, -1, -2)) / 2 - middle[..., :, None] * middle[..., None, :]

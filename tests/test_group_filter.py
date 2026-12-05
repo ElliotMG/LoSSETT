@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from numpy.polynomial.legendre import leggauss, legval
 
-from lossett.calc.group_filter import group_filter_shell, les_transfer_decomposition
+from lossett.calc.group_filter import _group_filter_samples, group_filter_shell, les_transfer_decomposition
 from lossett.calc.cartesian_filter import les_transfer_decomposition as cartesian_les_parts
 from lossett.calc.group_increments import group_increment_shell, reconstruct_group_vertical
 from lossett.calc.transfer_orientation import les_transfer_orientation
@@ -16,6 +16,22 @@ def spherical_quadrature(nlat=16):
     points = np.stack((np.sqrt(1-z*z)*np.cos(az), np.sqrt(1-z*z)*np.sin(az), z), axis=-1)
     area = np.broadcast_to(weights[:, None] * 2 * np.pi / len(phi), z.shape)
     return points.reshape(-1, 3), area.ravel()
+
+
+def test_chunked_group_filter_samples_match_full_filter():
+    points, weights = spherical_quadrature()
+    rng = np.random.default_rng(42)
+    vector = rng.normal(size=points.shape)
+    tensor = np.einsum("ni,nj->nij", vector, vector)
+    origin, scale = np.array([0., 0., 1.]), 0.7
+    expected = group_filter_shell(origin, points, vector, tensor, weights, mollifier_scale=scale)
+    moments = mollifier_les_fiber_moments(points @ origin, scale)
+    chunks = [_group_filter_samples(origin, points[start:start + 37], vector[start:start + 37],
+                                    tensor[start:start + 37], weights[start:start + 37],
+                                    *(moment[start:start + 37] for moment in moments))
+              for start in range(0, len(points), 37)]
+    for key in expected:
+        np.testing.assert_allclose(sum(chunk[key] for chunk in chunks), expected[key], rtol=0, atol=1e-14)
 
 
 def test_spherical_les_parts_are_rotationally_invariant_and_sum_to_transfer():

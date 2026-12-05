@@ -11,7 +11,7 @@ import numpy as np
 from lossett.filtering.group_kernels import _mollifier_scalar_multipliers
 
 
-def _validate_filter(latitude, longitude, scale, lmax, kind, threads, minimum_degree):
+def _validate_grid(latitude, longitude, lmax, threads, minimum_degree):
     lat, lon = np.asarray(latitude, dtype=float), np.asarray(longitude, dtype=float)
     if lat.ndim != 1 or lon.ndim != 1 or len(lat) < 3 or len(lon) < 4:
         raise ValueError("latitude and longitude must be one-dimensional global coordinates")
@@ -24,6 +24,11 @@ def _validate_filter(latitude, longitude, scale, lmax, kind, threads, minimum_de
         raise ValueError("lmax must be a positive integer within the grid's safe bandlimit")
     if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
         raise ValueError("threads must be a positive integer")
+    return lat, lon
+
+
+def _validate_filter(latitude, longitude, scale, lmax, kind, threads, minimum_degree):
+    lat, lon = _validate_grid(latitude, longitude, lmax, threads, minimum_degree)
     if not np.isfinite(scale) or not 0 < scale < np.pi / 2:
         raise ValueError("scale must be finite and between 0 and pi/2")
     if kind not in ("les", "increment"):

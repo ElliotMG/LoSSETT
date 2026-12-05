@@ -94,6 +94,12 @@ def group_filter_shell(
     if abs(mass - 1) > quadrature_tolerance:
         raise ValueError(f"endpoint quadrature under-resolves the kernel: kernel mass is {mass:.8g}")
 
+    result = _group_filter_samples(x, y, v, tensor, weights, g, h, k)
+    return _normalize_group_result(result, normalization)
+
+
+def _group_filter_samples(x, y, v, tensor, weights, g, h, k):
+    """Accumulate group-filter moments over validated samples."""
     target_x = np.broadcast_to(x, y.shape)
     rotation = np.stack([
         _transport(np.broadcast_to(axis, y.shape), y, target_x) for axis in np.eye(3)
@@ -119,6 +125,6 @@ def group_filter_shell(
     result = {
         "vector": np.einsum("n,ni->i", weights, vector_samples),
         "tensor": np.einsum("n,nij->ij", weights, tensor_samples),
-        "kernel_mass": mass,
+        "kernel_mass": np.dot(weights, g),
     }
-    return _normalize_group_result(result, normalization)
+    return result

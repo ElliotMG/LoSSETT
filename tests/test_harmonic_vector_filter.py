@@ -1,3 +1,6 @@
+from functools import partial
+import json
+
 import ducc0
 import numpy as np
 import pytest
@@ -5,7 +8,9 @@ import xarray as xr
 
 from experiments.group_filter.benchmark_harmonic_les import main as benchmark_les
 from experiments.group_filter.fft_les_filter import reconstruct_les
+from experiments.group_filter.harmonic_derivatives import spectral_shell_fields
 from experiments.group_filter.harmonic_les_filter import calculate_les
+from experiments.group_filter.harmonic_les_grid_refinement import main as grid_refinement
 from experiments.group_filter.harmonic_vector_filter import filter_tensor, filter_velocity, filter_velocity_product
 from lossett.calc.group_filter import group_filter_shell
 from lossett.filtering.group_kernels import _mollifier_scalar_multipliers, _mollifier_spectral_coefficients
@@ -216,9 +221,28 @@ def test_harmonic_les_matches_pairwise_tensor_and_analytic_velocity():
         expected_tensors[row, col] = reference["tensor"]
         np.testing.assert_allclose(tensors[row, col], reference["tensor"], rtol=0, atol=5e-5)
     expected = reconstruct_les(lat, lon, radii, pressure, density, gravity,
-                               factors[..., None] * expected_velocity, expected_tensors)
+                               factors[..., None] * expected_velocity, expected_tensors,
+                               shell_fields=partial(spectral_shell_fields, lmax=degree))
     for row, col in origins:
         np.testing.assert_allclose(transfer[row, col], expected[row, col], rtol=0, atol=3e-5)
+    finite, _, _ = calculate_les(lat, lon, radii, pressure, density, gravity,
+                                 *fields, scale, lmax=degree, derivatives="finite_difference")
+    finite_expected = reconstruct_les(lat, lon, radii, pressure, density, gravity, vectors, tensors)
+    np.testing.assert_allclose(finite, finite_expected, rtol=0, atol=1e-14)
+
+
+def test_harmonic_les_fixed_bandwidth_on_nested_grids():
+    pressure, radii, density, gravity = np.array([150., 200., 250.]), np.array([2.4, 2.2, 2.]), \
+        np.array([0.24, 0.32, 0.39]), 1.1
+    results = []
+    for nlat, nlon in ((17, 32), (33, 64)):
+        lat, lon, normal, east, north = grid(nlat, nlon)
+        u, v, w = velocity(normal, east, north)
+        factors = np.array([0.8, 1., 1.2])[:, None, None]
+        transfer = calculate_les(lat, lon, radii, pressure, density, gravity,
+                                 factors * u, factors * v, factors * w, 0.7, lmax=8)[0]
+        results.append(transfer)
+    np.testing.assert_allclose(results[0], results[1][::2, ::2], rtol=0, atol=2e-12)
 
 
 def test_harmonic_les_benchmark_writes_results_and_refuses_overwrite(tmp_path, monkeypatch):
@@ -247,3 +271,10 @@ def test_harmonic_les_benchmark_writes_results_and_refuses_overwrite(tmp_path, m
     assert output.with_suffix(".json").exists()
     with pytest.raises(FileExistsError):
         benchmark_les()
+    refinement = tmp_path / "refinement.json"
+    monkeypatch.setattr("sys.argv", ["refinement", "--input", str(source), "--harmonic", str(output),
+                                    "--output", str(refinement)])
+    grid_refinement()
+    report = json.loads(refinement.read_text())
+    assert report["refined_grid_shape"] == [33, 64]
+    assert report["metrics"]["transfer"]["max_abs"] < 1e-14
