@@ -8,7 +8,7 @@ that supports NetCDF writes; large runs should use a batch allocation.
 
 | Area | Current coverage | Remaining work |
 | --- | --- | --- |
-| Convergence | Fixed-input nested grids, calculation-bandwidth sweeps and sampled pairwise comparisons. | Independent vertical refinement and input-information convergence. Reducing the interpolated vertical stencil does not add vertical information. |
+| Convergence | Fixed-input nested grids, calculation-bandwidth sweeps, sampled pairwise comparisons and manufactured vertical refinement. | Vertical convergence on independently resolved atmospheric levels and input-information convergence. Reducing an interpolated vertical stencil does not add vertical information. |
 | Accuracy | Manufactured regression tests, sampled pairwise references, component closure and experimental local-budget checks. | Broader independent global accuracy and conservation checks, including boundaries and realistic vertical structure. |
 | Performance | Repeated harmonic thread scaling with process RSS; existing experimental FFT and Numba timings. | A consistent repeated runtime, peak-memory and thread-scaling comparison for all three backends. |
 | Cross-code | External FlowSieve horizontal Gaussian comparison, with native output and the connection-adjusted diagnostic reported separately. | Equivalent-work stage timings and an explicitly timed diagnostic; the native executable performs additional work and its projection is not timed. |
@@ -43,6 +43,24 @@ or exact solution. Input-information and vertical convergence are separate
 questions. The summary records input and source hashes, Git state and host
 information. Per-run memory is the fixed-field driver's main-process peak,
 not the peak of its pairwise subprocesses.
+
+## Manufactured vertical refinement
+
+```bash
+PYTHONPATH=src:. python -m benchmarks.harmonic_vertical \
+  --output-dir /path/to/new-results --steps 0.4 0.2 0.1 0.05
+```
+
+This nondimensional case uses a continuous cubic pressure profile for radial
+velocity and a hydrostatically consistent varying-density reference. Every
+stencil samples that same continuous field at new pressure levels. LES and
+increment components are compared with an analytic continuum-derivative
+reference using independent adaptive kernel quadrature. JSON records
+area-weighted and maximum errors, component closure, total-error orders and
+timings; NetCDF contains the fields, analytic reference and stencil geometry.
+Error orders can cease to converge at the angular-quadrature or floating-point
+floor. This manufactured case is not validation of atmospheric vertical
+resolution or boundaries.
 
 ## Paired harmonic thread scaling
 

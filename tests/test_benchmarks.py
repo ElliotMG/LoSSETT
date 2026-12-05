@@ -6,6 +6,8 @@ import xarray as xr
 
 from benchmarks.flowsieve_horizontal import compare, prepare
 from benchmarks.harmonic_bandwidth import main as bandwidth_sweep
+from benchmarks.harmonic_vertical import main as vertical_sweep
+from tests.test_harmonic_manufactured_transfer import radial_flow_reference
 
 
 def test_flow_comparison_keeps_connection_diagnostic_separate():
@@ -93,4 +95,44 @@ def test_bandwidth_sweep_rejects_nonincreasing_degrees(tmp_path, monkeypatch):
                                     "--base-nlat", "17", "--base-nlon", "32"])
     with pytest.raises(SystemExit):
         bandwidth_sweep()
+    assert not output.exists()
+
+
+def test_vertical_sweep_uses_continuous_reference_and_refines(tmp_path, monkeypatch):
+    output = tmp_path / "vertical"
+    monkeypatch.setattr("sys.argv", ["benchmark", "--output-dir", str(output),
+                                    "--steps", "0.4", "0.2", "0.1"])
+    vertical_sweep()
+    report = json.loads((output / "summary.json").read_text())
+    assert [row["step"] for row in report["steps"]] == [0.4, 0.2, 0.1]
+    for row in report["steps"][1:]:
+        np.testing.assert_allclose(row["total_max_error_order"], [2., 2.], rtol=0, atol=0.1)
+    with xr.open_dataset(output / "transfers.nc") as saved:
+        assert saved.transfer.shape == (3, 2, 17, 32, 5)
+        lat, lon = np.deg2rad(saved.latitude.values), np.deg2rad(saved.longitude.values)
+        for i, step in enumerate([0.4, 0.2, 0.1]):
+            offset = np.array([-step, 0., step])
+            amplitudes = 1 + 0.2 * offset + 0.3 * offset**2 + 0.1 * offset**3
+            expected_les, expected_increment = radial_flow_reference(
+                lat, lon, saved.pressure.values[i], saved.density.values[i], 0.8,
+                amplitudes, saved.radius.values[i, 1], 0.7,
+            )
+            np.testing.assert_allclose(saved.transfer.values[i], [expected_increment, expected_les],
+                                       rtol=0, atol=1e-10)
+        small_step = 1e-4
+        offset = np.array([-small_step, 0., small_step])
+        amplitudes = 1 + 0.2 * offset + 0.3 * offset**2 + 0.1 * offset**3
+        les, increment = radial_flow_reference(
+            lat, lon, 2 + offset, 1.3 * np.exp(0.1 * offset), 0.8, amplitudes, 4.2, 0.7,
+        )
+        np.testing.assert_allclose(saved.analytic_transfer.values, [increment, les], rtol=0, atol=1e-9)
+    with pytest.raises(FileExistsError):
+        vertical_sweep()
+
+
+def test_vertical_sweep_rejects_invalid_steps(tmp_path, monkeypatch):
+    output = tmp_path / "vertical"
+    monkeypatch.setattr("sys.argv", ["benchmark", "--output-dir", str(output), "--steps", "0.1", "0.2"])
+    with pytest.raises(SystemExit):
+        vertical_sweep()
     assert not output.exists()
