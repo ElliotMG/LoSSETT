@@ -8,7 +8,7 @@ that supports NetCDF writes; large runs should use a batch allocation.
 
 | Area | Current coverage | Remaining work |
 | --- | --- | --- |
-| Convergence | Fixed-input nested grids and sampled pairwise comparisons; input and calculation degrees can be set independently. | Automated bandwidth sweeps and independent vertical refinement. Reducing the interpolated vertical stencil does not add vertical information. |
+| Convergence | Fixed-input nested grids, calculation-bandwidth sweeps and sampled pairwise comparisons. | Independent vertical refinement and input-information convergence. Reducing the interpolated vertical stencil does not add vertical information. |
 | Accuracy | Manufactured regression tests, sampled pairwise references, component closure and experimental local-budget checks. | Broader independent global accuracy and conservation checks, including boundaries and realistic vertical structure. |
 | Performance | Repeated harmonic thread scaling with process RSS; existing experimental FFT and Numba timings. | A consistent repeated runtime, peak-memory and thread-scaling comparison for all three backends. |
 | Cross-code | External FlowSieve horizontal Gaussian comparison, with native output and the connection-adjusted diagnostic reported separately. | Equivalent-work stage timings and an explicitly timed diagnostic; the native executable performs additional work and its projection is not timed. |
@@ -21,6 +21,28 @@ projects a single three-level field once, synthesizes it on nested grids,
 and compares LES and increment transfers at common nodes and six common
 pairwise origins. Its command and limitations are in the
 [main README](../README.md#small-synthetic-benchmark).
+
+## Fixed-input bandwidth sweep
+
+```bash
+PYTHONPATH=src:. python -m benchmarks.harmonic_bandwidth \
+  --input /path/to/filtered.nc --output-dir /path/to/new-results \
+  --input-lmax 16 --lmax 31 63 --base-nlat 129 --base-nlon 256 \
+  --factors 1 2 --support-km 2000 --threads 8
+```
+
+Each degree runs the fixed-field experiment in a fresh process, including
+its sampled pairwise checks. The sweep verifies identical projected input
+coefficients, synthesized fields, pressure, density, radii, longitude
+origin and filter scale.
+For every grid it reports component differences against the largest
+calculation degree, in addition to the individual grid-refinement reports.
+Calculation/output degree and product-analysis bandwidth change together;
+the largest degree is a comparison reference, not necessarily a converged
+or exact solution. Input-information and vertical convergence are separate
+questions. The summary records input and source hashes, Git state and host
+information. Per-run memory is the fixed-field driver's main-process peak,
+not the peak of its pairwise subprocesses.
 
 ## Paired harmonic thread scaling
 

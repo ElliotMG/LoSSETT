@@ -1,8 +1,11 @@
+import json
+
 import numpy as np
 import pytest
 import xarray as xr
 
 from benchmarks.flowsieve_horizontal import compare, prepare
+from benchmarks.harmonic_bandwidth import main as bandwidth_sweep
 
 
 def test_flow_comparison_keeps_connection_diagnostic_separate():
@@ -43,3 +46,51 @@ def test_flow_preparation_preserves_projected_horizontal_field():
     invalid["u"].values[0, 0] += 1
     with pytest.raises(ValueError, match="polar velocity"):
         prepare(invalid, 8, 1)
+
+
+def test_bandwidth_sweep_keeps_input_fixed_and_reports_components(tmp_path, monkeypatch):
+    lat = np.linspace(-np.pi / 2, np.pi / 2, 17)
+    lon = 0.37 + np.arange(32) * 2 * np.pi / 32
+    latitude, longitude = np.meshgrid(lat, lon, indexing="ij")
+    mu = np.sin(latitude)
+    factors = np.array([0.8, 1., 1.2])[:, None, None]
+    fields = {
+        "u": factors * np.cos(latitude),
+        "v": factors * mu * np.cos(latitude),
+        "w": factors * (1. + mu + 0.2 * np.cos(latitude) * np.cos(longitude)),
+    }
+    source, output = tmp_path / "input.nc", tmp_path / "sweep"
+    xr.Dataset(
+        {name: (("time", "pressure", "latitude", "longitude"), values[None])
+         for name, values in fields.items()},
+        coords={"time": [np.datetime64("2020-09-01")], "pressure": [150., 200., 250.],
+                "latitude": np.rad2deg(lat), "longitude": np.rad2deg(lon)},
+    ).to_netcdf(source)
+    arguments = ["benchmark", "--input", str(source), "--output-dir", str(output),
+                 "--input-lmax", "2", "--lmax", "3", "6", "--base-nlat", "17", "--base-nlon", "32",
+                 "--factors", "1", "2", "--support-km", "16000"]
+    monkeypatch.setattr("sys.argv", arguments)
+    bandwidth_sweep()
+    report = json.loads((output / "summary.json").read_text())
+    assert report["input_lmax"] == 2
+    assert report["calculation_lmax"] == [3, 6]
+    assert report["input_sha256"]
+    for record in report["runs"]:
+        assert [grid["factor"] for grid in record["grids"]] == [1, 2]
+        for grid in record["grids"]:
+            differences = grid["difference_from_highest_bandwidth"]["global"]["max_abs"]
+            assert np.asarray(differences).shape == (2, 5)
+    assert np.max(report["runs"][0]["grids"][0]["difference_from_highest_bandwidth"]["global"]["max_abs"]) > 1e-10
+    assert np.max(report["runs"][1]["grids"][0]["difference_from_highest_bandwidth"]["global"]["max_abs"]) == 0
+    with pytest.raises(FileExistsError):
+        bandwidth_sweep()
+
+
+def test_bandwidth_sweep_rejects_nonincreasing_degrees(tmp_path, monkeypatch):
+    output = tmp_path / "sweep"
+    monkeypatch.setattr("sys.argv", ["benchmark", "--input", "unused.nc", "--output-dir", str(output),
+                                    "--input-lmax", "2", "--lmax", "6", "3",
+                                    "--base-nlat", "17", "--base-nlon", "32"])
+    with pytest.raises(SystemExit):
+        bandwidth_sweep()
+    assert not output.exists()
