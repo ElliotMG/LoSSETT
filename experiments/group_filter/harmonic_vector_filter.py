@@ -36,9 +36,37 @@ def _validate_filter(latitude, longitude, scale, lmax, kind, threads, minimum_de
     return lat, lon
 
 
-def _response(scale, lmax, kind):
-    response = _mollifier_scalar_multipliers(float(scale), lmax)
+def _response(scale, lmax, kind, kernel="mollifier"):
+    if kernel == "mollifier":
+        response = _mollifier_scalar_multipliers(float(scale), lmax)
+    elif kernel == "gaussian":
+        response = _gaussian_scalar_multipliers(float(scale), lmax)
+    else:
+        raise ValueError("kernel must be 'mollifier' or 'gaussian'")
     return response**2 if kind == "increment" else response
+
+
+def _gaussian_scalar_multipliers(scale, degree):
+    """Scalar response for exp(-(theta/(2*scale))**2), cut off at five widths."""
+    nodes, weights = np.polynomial.legendre.leggauss(32)
+    cutoff = min(10 * scale, np.pi)
+    panels = max(1, int(np.ceil((2 * degree + 2) * cutoff / (32 * np.pi))))
+    width = cutoff / panels
+    theta = (width * np.arange(panels)[:, None] + width * (nodes[None, :] + 1) / 2).ravel()
+    x = np.cos(theta)
+    weighted = np.tile(weights * width / 2, panels) * np.sin(theta) * np.exp(-(theta / (2 * scale))**2)
+    response = np.empty(degree + 1)
+    previous = np.ones_like(x)
+    response[0] = weighted @ previous
+    if degree:
+        current = x.copy()
+        response[1] = weighted @ current
+        for order in range(1, degree):
+            following = ((2 * order + 1) * x * current - order * previous) / (order + 1)
+            previous, current = current, following
+            response[order + 1] = weighted @ current
+    response /= response[0]
+    return response
 
 
 def _filter_spin(values, spin, response, lat, lon, lmax, threads, *, output_grid=None, output_lmax=None):
@@ -76,11 +104,16 @@ def _validate_velocity(lat, lon, eastward, northward, radial):
     return u, v, w
 
 
-def filter_velocity(latitude, longitude, eastward, northward, radial, scale, *, lmax, kind="les", threads=1):
-    """Apply the matched group filter to vector spherical-harmonic components."""
+def filter_velocity(latitude, longitude, eastward, northward, radial, scale, *,
+                    lmax, kind="les", threads=1, kernel="mollifier"):
+    """Apply a group filter to vector harmonics.
+
+    The Gaussian profile is exp(-(theta/(2*scale))**2), truncated at five
+    widths or the antipode. The default remains the compact mollifier.
+    """
     lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 1)
     u, v, w = _validate_velocity(lat, lon, eastward, northward, radial)
-    response = _response(scale, lmax, kind)
+    response = _response(scale, lmax, kind, kernel)
     horizontal = _filter_spin(np.stack((-v, u)), 1, response, lat, lon, lmax, threads)
     vertical = _filter_spin(w[None], 0, response, lat, lon, lmax, threads)
     return horizontal[1], -horizontal[0], vertical[0]
@@ -99,17 +132,19 @@ def _basis(lat, lon):
     return theta, phi, radial
 
 
-def filter_tensor(latitude, longitude, tensor, scale, *, lmax, kind="les", threads=1):
+def filter_tensor(latitude, longitude, tensor, scale, *, lmax, kind="les", threads=1, kernel="mollifier"):
     """Filter a symmetric Cartesian tensor via its spin-0, spin-1 and spin-2 parts.
 
     The input is sampled on the original grid. The caller must ensure that any
     nonlinear products were formed on a grid resolving their full bandwidth.
+    The Gaussian kernel has the same scale and cutoff as ``filter_velocity``.
     """
     lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 2)
-    return _filter_tensor(lat, lon, tensor, scale, lmax, kind, threads)
+    return _filter_tensor(lat, lon, tensor, scale, lmax, kind, threads, kernel=kernel)
 
 
-def _filter_tensor(lat, lon, tensor, scale, lmax, kind, threads, *, output_grid=None, output_lmax=None):
+def _filter_tensor(lat, lon, tensor, scale, lmax, kind, threads, *, output_grid=None, output_lmax=None,
+                   kernel="mollifier"):
     tensor = np.asarray(tensor, dtype=float)
     if tensor.shape != (len(lat), len(lon), 3, 3) or not np.isfinite(tensor).all():
         raise ValueError("tensor must be finite and match the grid")
@@ -125,7 +160,7 @@ def _filter_tensor(lat, lon, tensor, scale, lmax, kind, threads, *, output_grid=
         return np.einsum("...i,...ij,...j->...", left, tensor, right)
 
     tt, pp = component(theta, theta), component(phi, phi)
-    response = _response(scale, lmax, kind)
+    response = _response(scale, lmax, kind, kernel)
     options = dict(output_grid=output_grid, output_lmax=output_lmax)
     trace = _filter_spin(((tt + pp) / 2)[None], 0, response, lat, lon, lmax, threads, **options)[0]
     rr = _filter_spin(component(radial, radial)[None], 0, response, lat, lon, lmax, threads, **options)[0]
@@ -147,11 +182,12 @@ def _filter_tensor(lat, lon, tensor, scale, lmax, kind, threads, *, output_grid=
 
 
 def filter_velocity_product(latitude, longitude, eastward, northward, radial, scale, *,
-                            lmax, kind="les", threads=1):
+                            lmax, kind="les", threads=1, kernel="mollifier"):
     """Filter the outer product of the degree-lmax projection of velocity.
 
     The product is formed on a grid resolving degree 2*lmax, then filtered and
     truncated to lmax before synthesis back on the input grid.
+    The Gaussian kernel has the same scale and cutoff as ``filter_velocity``.
     """
     lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 2)
     u, v, w = _validate_velocity(lat, lon, eastward, northward, radial)
@@ -165,4 +201,4 @@ def filter_velocity_product(latitude, longitude, eastward, northward, radial, sc
     vector = horizontal[0, ..., None] * theta + horizontal[1, ..., None] * phi + vertical[..., None] * normal
     tensor = vector[..., :, None] * vector[..., None, :]
     return _filter_tensor(fine_lat, fine_lon, tensor, scale, 2 * lmax, kind, threads,
-                          output_grid=(lat, lon), output_lmax=lmax)
+                          output_grid=(lat, lon), output_lmax=lmax, kernel=kernel)

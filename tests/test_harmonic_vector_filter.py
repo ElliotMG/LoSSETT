@@ -11,7 +11,9 @@ from experiments.group_filter.fft_les_filter import reconstruct_les
 from experiments.group_filter.harmonic_derivatives import spectral_shell_fields
 from experiments.group_filter.harmonic_les_filter import calculate_les
 from experiments.group_filter.harmonic_les_grid_refinement import main as grid_refinement
-from experiments.group_filter.harmonic_vector_filter import filter_tensor, filter_velocity, filter_velocity_product
+from experiments.group_filter.harmonic_vector_filter import (
+    _gaussian_scalar_multipliers, filter_tensor, filter_velocity, filter_velocity_product,
+)
 from lossett.calc.group_filter import group_filter_shell
 from lossett.filtering.group_kernels import _mollifier_scalar_multipliers, _mollifier_spectral_coefficients
 
@@ -60,6 +62,34 @@ def test_harmonic_velocity_and_matched_composition():
     twice = filter_velocity(lat, lon, *filtered, scale, lmax=degree)
     matched = filter_velocity(lat, lon, u, v, w, scale, lmax=degree, kind="increment")
     np.testing.assert_allclose(twice, matched, atol=3e-13)
+
+
+@pytest.mark.parametrize("scale", [0.02, 0.2, 0.7])
+def test_gaussian_response_matches_independent_quadrature(scale):
+    degree = 160
+    nodes, weights = np.polynomial.legendre.leggauss(600)
+    cutoff = min(10 * scale, np.pi)
+    theta = cutoff * (nodes + 1) / 2
+    weighted = weights * np.sin(theta) * np.exp(-(theta / (2 * scale))**2)
+    expected = weighted @ np.polynomial.legendre.legvander(np.cos(theta), degree)
+    expected /= expected[0]
+    np.testing.assert_allclose(_gaussian_scalar_multipliers(scale, degree), expected, rtol=0, atol=2e-13)
+
+
+def test_gaussian_velocity_and_tensor_use_the_same_response():
+    lat, lon, normal, east, north = grid(33, 64)
+    u, v, w = velocity(normal, east, north)
+    scale, degree = 0.2, 24
+    response = _gaussian_scalar_multipliers(scale, degree)
+    filtered = filter_velocity(lat, lon, u, v, w, scale, lmax=degree, kernel="gaussian")
+    np.testing.assert_allclose(filtered[0], response[1] * u, atol=2e-13)
+    np.testing.assert_allclose(filtered[1], response[1] * v, atol=2e-13)
+    np.testing.assert_allclose(filtered[2], 1.2 + response[1] * (w - 1.2), atol=2e-13)
+    matrix = np.array([[2., 0.3, -0.5], [0.3, 0.4, 0.2], [-0.5, 0.2, -0.6]])
+    tensor = np.broadcast_to(matrix, (len(lat), len(lon), 3, 3))
+    expected = np.trace(matrix) / 3 * np.eye(3) + response[2] * (matrix - np.trace(matrix) / 3 * np.eye(3))
+    actual = filter_tensor(lat, lon, tensor, scale, lmax=degree, kernel="gaussian")
+    np.testing.assert_allclose(actual, np.broadcast_to(expected, actual.shape), rtol=0, atol=2e-13)
 
 
 def test_harmonic_velocity_agrees_with_pairwise_group_filter():
@@ -148,7 +178,8 @@ def test_harmonic_tensor_rejects_nonphysical_inputs():
 
 
 @pytest.mark.parametrize("kind", ["les", "increment"])
-def test_velocity_product_dealiases_before_truncating(kind):
+@pytest.mark.parametrize("kernel", ["mollifier", "gaussian"])
+def test_velocity_product_dealiases_before_truncating(kind, kernel):
     degree = 8
     lat, lon, normal, _, _ = grid(degree + 2, 2 * degree + 1)
     coefficients = np.zeros(degree + 1)
@@ -157,15 +188,16 @@ def test_velocity_product_dealiases_before_truncating(kind):
                              (len(lat), len(lon)))
     zero = np.zeros_like(radial)
     product = np.polynomial.legendre.legmul(coefficients, coefficients)[:degree + 1]
-    response = _mollifier_scalar_multipliers(0.7, 2 * degree)[:degree + 1]
+    multiplier = _mollifier_scalar_multipliers if kernel == "mollifier" else _gaussian_scalar_multipliers
+    response = multiplier(0.7, 2 * degree)[:degree + 1]
     if kind == "increment":
         response = response**2
     scalar = np.polynomial.legendre.legval(np.sin(lat[:, None]), product * response)
     expected = scalar[..., None, None] * normal[..., :, None] * normal[..., None, :]
-    actual = filter_velocity_product(lat, lon, zero, zero, radial, 0.7, lmax=degree, kind=kind)
+    actual = filter_velocity_product(lat, lon, zero, zero, radial, 0.7, lmax=degree, kind=kind, kernel=kernel)
     np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-13)
     direct = filter_tensor(lat, lon, radial[..., None, None]**2 * normal[..., :, None] * normal[..., None, :],
-                           0.7, lmax=degree, kind=kind)
+                           0.7, lmax=degree, kind=kind, kernel=kernel)
     assert np.max(np.abs(direct - expected)) > 1e-5
 
 

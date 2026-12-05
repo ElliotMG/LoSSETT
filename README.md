@@ -808,6 +808,8 @@ convergence in input information or output bandwidth; the pairwise sums
 also retain nonlinear moments that the harmonic outputs truncate.
 Optionally, `--input-lmax` sets a lower fixed-field degree than `--lmax`,
 allowing a separate study of output-bandwidth effects on the same field.
+See [benchmarks/README.md](benchmarks/README.md) for the benchmark suite,
+including repeated thread scaling and an external FlowSieve comparison.
 
 ## Installation
 
