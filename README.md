@@ -788,6 +788,27 @@ and `1.85e-9 m2 s-3` for the LES fields, across all five components.
 This post-processing check measures storage rounding for one case, not
 the numerical or scientific error of the calculations generally.
 
+For a fixed-field grid-refinement experiment, run for example:
+
+```bash
+PYTHONPATH=src:. python -m experiments.group_filter.harmonic_fixed_field_convergence \
+  --input /path/to/filtered.nc --output-dir /path/to/new-results \
+  --lmax 63 --base-nlat 129 --base-nlon 256 --factors 1 2 4 \
+  --support-km 2000 --threads 8
+```
+
+The input must contain global, regular pole-to-pole `u`, `v`, and `w`
+fields at 150, 200, and 250 hPa. The experiment projects these three
+levels once, saves the coefficients, and synthesizes the same field on
+each nested grid. It saves float64 LES and increment components, compares
+them at common nodes using area-weighted errors and separate pole maxima,
+and runs the independent sampled pairwise validators at each resolution.
+The output directory must not already exist. Grid invariance is not
+convergence in input information or output bandwidth; the pairwise sums
+also retain nonlinear moments that the harmonic outputs truncate.
+Optionally, `--input-lmax` sets a lower fixed-field degree than `--lmax`,
+allowing a separate study of output-bandwidth effects on the same field.
+
 ## Installation
 
 As a user: activate a suitable environment then pip install:

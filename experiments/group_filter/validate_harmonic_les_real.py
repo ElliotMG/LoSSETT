@@ -25,6 +25,8 @@ def main():
     parser.add_argument("--harmonic", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--chunk-size", type=int, default=8192)
+    parser.add_argument("--origin", type=float, nargs=2, action="append", metavar=("LAT", "LON"),
+                        help="sample origin in degrees; may be supplied more than once")
     args = parser.parse_args()
     if args.output.exists():
         raise FileExistsError(args.output)
@@ -62,8 +64,11 @@ def main():
                                             for item in (direction, velocity, product, strain))
     scale = support / (4 * radii[1])
     records = []
-    for target_lat, target_lon in ((-34.5, -70.875), (0., 0.), (45., -45.),
-                                   (87., 0.), (-90., 0.), (90., 0.)):
+    origins = args.origin or ((-34.5, -70.875), (0., 0.), (45., -45.),
+                              (87., 0.), (-90., 0.), (90., 0.))
+    for target_lat, target_lon in origins:
+        if not np.isfinite(target_lat) or not np.isfinite(target_lon) or abs(target_lat) > 90:
+            raise ValueError("sample origins must be finite and latitude must be between -90 and 90 degrees")
         row = int(np.argmin(np.abs(latitude - np.deg2rad(target_lat))))
         delta = np.angle(np.exp(1j * (longitude - np.deg2rad(target_lon))))
         col = int(np.argmin(np.abs(delta)))
