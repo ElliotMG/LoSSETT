@@ -1,0 +1,249 @@
+import ducc0
+import numpy as np
+import pytest
+import xarray as xr
+
+from experiments.group_filter.benchmark_harmonic_les import main as benchmark_les
+from experiments.group_filter.fft_les_filter import reconstruct_les
+from experiments.group_filter.harmonic_les_filter import calculate_les
+from experiments.group_filter.harmonic_vector_filter import filter_tensor, filter_velocity, filter_velocity_product
+from lossett.calc.group_filter import group_filter_shell
+from lossett.filtering.group_kernels import _mollifier_scalar_multipliers, _mollifier_spectral_coefficients
+
+
+def grid(nlat=65, nlon=128):
+    latitude = np.linspace(-np.pi / 2, np.pi / 2, nlat)
+    longitude = 0.37 + np.arange(nlon) * 2 * np.pi / nlon
+    lat, lon = np.meshgrid(latitude, longitude, indexing="ij")
+    normal = np.stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)), axis=-1)
+    east = np.stack((-np.sin(lon), np.cos(lon), np.zeros_like(lon)), axis=-1)
+    north = np.stack((-np.sin(lat) * np.cos(lon), -np.sin(lat) * np.sin(lon), np.cos(lat)), axis=-1)
+    return latitude, longitude, normal, east, north
+
+
+def velocity(normal, east, north):
+    field = np.array([0.3, -0.5, 0.4]) + np.cross(np.array([0.2, 0.1, -0.3]), normal)
+    return (np.sum(field * east, axis=-1), np.sum(field * north, axis=-1),
+            1.2 + np.sum(field * normal, axis=-1))
+
+
+def cc_weights(nlat, nlon):
+    intervals = nlat - 1
+    theta = np.pi * np.arange(nlat) / intervals
+    weights = np.empty(nlat)
+    weights[0] = weights[-1] = 1 / (intervals**2 - 1)
+    interior = np.ones(intervals - 1)
+    for k in range(1, intervals // 2):
+        interior -= 2 * np.cos(2 * k * theta[1:-1]) / (4 * k * k - 1)
+    interior -= np.cos(intervals * theta[1:-1]) / (intervals**2 - 1)
+    weights[1:-1] = 2 * interior / intervals
+    return np.broadcast_to(weights[:, None] * 2 * np.pi / nlon, (nlat, nlon))
+
+
+def test_harmonic_velocity_and_matched_composition():
+    lat, lon, normal, east, north = grid(33, 64)
+    u, v, w = velocity(normal, east, north)
+    scale, degree = 0.7, 24
+    multiplier = _mollifier_scalar_multipliers(scale, degree)
+    assert np.any(multiplier < 0)
+    np.testing.assert_allclose(_mollifier_spectral_coefficients(scale, degree),
+                               (2 * np.arange(degree + 1) + 1) * multiplier**2, rtol=0, atol=0)
+    filtered = filter_velocity(lat, lon, u, v, w, scale, lmax=degree)
+    np.testing.assert_allclose(filtered[0], multiplier[1] * u, atol=2e-13)
+    np.testing.assert_allclose(filtered[1], multiplier[1] * v, atol=2e-13)
+    np.testing.assert_allclose(filtered[2], 1.2 + multiplier[1] * (w - 1.2), atol=2e-13)
+    twice = filter_velocity(lat, lon, *filtered, scale, lmax=degree)
+    matched = filter_velocity(lat, lon, u, v, w, scale, lmax=degree, kind="increment")
+    np.testing.assert_allclose(twice, matched, atol=3e-13)
+
+
+def test_harmonic_velocity_agrees_with_pairwise_group_filter():
+    lat, lon, normal, east, north = grid()
+    u, v, w = velocity(normal, east, north)
+    potential = normal[..., 0] * normal[..., 2]
+    gradient = np.stack((normal[..., 2], np.zeros_like(potential), normal[..., 0]), axis=-1)
+    gradient -= 2 * potential[..., None] * normal
+    degree_two = gradient + np.cross(normal, gradient)
+    u = u + np.sum(degree_two * east, axis=-1)
+    v = v + np.sum(degree_two * north, axis=-1)
+    w = w + potential
+    original = u[..., None] * east + v[..., None] * north + w[..., None] * normal
+    filtered = filter_velocity(lat, lon, u, v, w, 0.7, lmax=30)
+    actual = filtered[0][..., None] * east + filtered[1][..., None] * north + filtered[2][..., None] * normal
+    tensor = original[..., :, None] * original[..., None, :]
+    weights = cc_weights(len(lat), len(lon))
+    for row, col in ((0, 0), (12, 31), (32, 90), (64, 0)):
+        reference = group_filter_shell(
+            normal[row, col], normal.reshape(-1, 3), original.reshape(-1, 3),
+            tensor.reshape(-1, 3, 3), weights.ravel(), mollifier_scale=0.7)
+        np.testing.assert_allclose(actual[row, col], reference["vector"], rtol=0, atol=2e-5)
+
+
+def test_harmonic_filter_rejects_nonphysical_polar_data():
+    lat, lon, normal, east, north = grid(17, 32)
+    u, v, w = velocity(normal, east, north)
+    w[0, 0] += 1
+    with pytest.raises(ValueError, match="polar velocity"):
+        filter_velocity(lat, lon, u, v, w, 0.7, lmax=10)
+
+
+def test_harmonic_filter_preserves_signed_h_response():
+    lat, lon, _, _, _ = grid(33, 64)
+    coefficient = np.zeros(6)
+    coefficient[-1] = 1
+    radial = np.broadcast_to(np.polynomial.legendre.legval(np.sin(lat[:, None]), coefficient),
+                             (len(lat), len(lon)))
+    zero = np.zeros_like(radial)
+    response = _mollifier_scalar_multipliers(0.7, 24)[5]
+    assert response < 0
+    actual = filter_velocity(lat, lon, zero, zero, radial, 0.7, lmax=24)[2]
+    np.testing.assert_allclose(actual, response * radial, rtol=0, atol=1e-13)
+
+
+@pytest.mark.parametrize("kind", ["les", "increment"])
+def test_harmonic_tensor_constant_cartesian_modes(kind):
+    lat, lon, _, _, _ = grid(33, 64)
+    matrix = np.array([[2., 0.3, -0.5], [0.3, 0.4, 0.2], [-0.5, 0.2, -0.6]])
+    tensor = np.broadcast_to(matrix, (len(lat), len(lon), 3, 3))
+    response = _mollifier_scalar_multipliers(0.7, 24)[2]
+    if kind == "increment":
+        response **= 2
+    expected = np.trace(matrix) / 3 * np.eye(3) + response * (matrix - np.trace(matrix) / 3 * np.eye(3))
+    actual = filter_tensor(lat, lon, tensor, 0.7, lmax=24, kind=kind)
+    np.testing.assert_allclose(actual, np.broadcast_to(expected, actual.shape), rtol=0, atol=2e-13)
+
+
+def test_harmonic_tensor_matches_pairwise_and_composition():
+    lat, lon, normal, east, north = grid()
+    u, v, w = velocity(normal, east, north)
+    original = u[..., None] * east + v[..., None] * north + w[..., None] * normal
+    tensor = original[..., :, None] * original[..., None, :]
+    filtered = filter_tensor(lat, lon, tensor, 0.7, lmax=30)
+    twice = filter_tensor(lat, lon, filtered, 0.7, lmax=30)
+    matched = filter_tensor(lat, lon, tensor, 0.7, lmax=30, kind="increment")
+    np.testing.assert_allclose(twice, matched, rtol=0, atol=4e-13)
+    weights = cc_weights(len(lat), len(lon))
+    for row, col in ((0, 0), (12, 31), (32, 90), (64, 0)):
+        reference = group_filter_shell(
+            normal[row, col], normal.reshape(-1, 3), original.reshape(-1, 3),
+            tensor.reshape(-1, 3, 3), weights.ravel(), mollifier_scale=0.7)
+        np.testing.assert_allclose(filtered[row, col], reference["tensor"], rtol=0, atol=5e-5)
+
+
+def test_harmonic_tensor_rejects_nonphysical_inputs():
+    lat, lon, _, _, _ = grid(17, 32)
+    tensor = np.broadcast_to(np.eye(3), (len(lat), len(lon), 3, 3)).copy()
+    tensor[3, 2, 0, 1] = 1
+    with pytest.raises(ValueError, match="symmetric"):
+        filter_tensor(lat, lon, tensor, 0.7, lmax=10)
+    tensor[3, 2, 0, 1] = 0
+    tensor[0, 0, 0, 0] = 2
+    with pytest.raises(ValueError, match="polar tensor"):
+        filter_tensor(lat, lon, tensor, 0.7, lmax=10)
+
+
+@pytest.mark.parametrize("kind", ["les", "increment"])
+def test_velocity_product_dealiases_before_truncating(kind):
+    degree = 8
+    lat, lon, normal, _, _ = grid(degree + 2, 2 * degree + 1)
+    coefficients = np.zeros(degree + 1)
+    coefficients[-1] = 1
+    radial = np.broadcast_to(np.polynomial.legendre.legval(np.sin(lat[:, None]), coefficients),
+                             (len(lat), len(lon)))
+    zero = np.zeros_like(radial)
+    product = np.polynomial.legendre.legmul(coefficients, coefficients)[:degree + 1]
+    response = _mollifier_scalar_multipliers(0.7, 2 * degree)[:degree + 1]
+    if kind == "increment":
+        response = response**2
+    scalar = np.polynomial.legendre.legval(np.sin(lat[:, None]), product * response)
+    expected = scalar[..., None, None] * normal[..., :, None] * normal[..., None, :]
+    actual = filter_velocity_product(lat, lon, zero, zero, radial, 0.7, lmax=degree, kind=kind)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-13)
+    direct = filter_tensor(lat, lon, radial[..., None, None]**2 * normal[..., :, None] * normal[..., None, :],
+                           0.7, lmax=degree, kind=kind)
+    assert np.max(np.abs(direct - expected)) > 1e-5
+
+
+def test_velocity_product_dealiases_azimuthal_spin_two():
+    degree = 8
+    lat, lon, normal, east, north = grid(degree + 2, 2 * degree + 1)
+    alm = np.zeros((2, (degree + 1) * (degree + 2) // 2), dtype=complex)
+    index = degree * (2 * degree + 1 - degree) // 2 + degree
+    alm[0, index] = 1.
+    horizontal = ducc0.sht.synthesis_2d(alm=alm, spin=1, lmax=degree, geometry="CC",
+                                        ntheta=len(lat), nphi=len(lon), phi0=lon[0], nthreads=1)[:, ::-1]
+    u, v = horizontal[1], -horizontal[0]
+    zero = np.zeros_like(u)
+    actual = filter_velocity_product(lat, lon, u, v, zero, 0.7, lmax=degree)
+    vector = u[..., None] * east + v[..., None] * north
+    naive = filter_tensor(lat, lon, vector[..., :, None] * vector[..., None, :], 0.7, lmax=degree)
+
+    def spin_two(tensor):
+        nn = np.einsum("...i,...ij,...j->...", north, tensor, north)
+        ee = np.einsum("...i,...ij,...j->...", east, tensor, east)
+        ne = np.einsum("...i,...ij,...j->...", north, tensor, east)
+        return (nn - ee) / 2 - 1j * ne
+
+    spectrum = np.fft.fft(spin_two(actual), axis=1)
+    aliased = np.fft.fft(spin_two(naive), axis=1)
+    assert np.max(np.abs(spectrum[:, 1])) < 1e-12
+    assert np.max(np.abs(aliased[:, 1])) > 1e-5
+
+
+def test_harmonic_les_matches_pairwise_tensor_and_analytic_velocity():
+    lat, lon, normal, east, north = grid()
+    u, v, w = velocity(normal, east, north)
+    factors = np.array([0.8, 1., 1.2])[:, None, None]
+    fields = (factors * u, factors * v, factors * w)
+    radii, pressure, density, gravity = np.array([2.4, 2.2, 2.]), np.array([150., 200., 250.]), \
+        np.array([0.24, 0.32, 0.39]), 1.1
+    scale, degree = 0.7, 30
+    transfer, vectors, tensors = calculate_les(lat, lon, radii, pressure, density, gravity,
+                                                *fields, scale, lmax=degree)
+    response = _mollifier_scalar_multipliers(scale, degree)[1]
+    expected_velocity = (response * u[..., None] * east + response * v[..., None] * north
+                         + (1.2 + response * (w - 1.2))[..., None] * normal)
+    np.testing.assert_allclose(vectors, factors[..., None] * expected_velocity, rtol=0, atol=3e-13)
+    original = u[..., None] * east + v[..., None] * north + w[..., None] * normal
+    product = original[..., :, None] * original[..., None, :]
+    weights = cc_weights(len(lat), len(lon))
+    expected_tensors = tensors.copy()
+    origins = ((12, 31), (32, 90), (50, 11))
+    for row, col in origins:
+        reference = group_filter_shell(
+            normal[row, col], normal.reshape(-1, 3), original.reshape(-1, 3),
+            product.reshape(-1, 3, 3), weights.ravel(), mollifier_scale=scale)
+        expected_tensors[row, col] = reference["tensor"]
+        np.testing.assert_allclose(tensors[row, col], reference["tensor"], rtol=0, atol=5e-5)
+    expected = reconstruct_les(lat, lon, radii, pressure, density, gravity,
+                               factors[..., None] * expected_velocity, expected_tensors)
+    for row, col in origins:
+        np.testing.assert_allclose(transfer[row, col], expected[row, col], rtol=0, atol=3e-5)
+
+
+def test_harmonic_les_benchmark_writes_results_and_refuses_overwrite(tmp_path, monkeypatch):
+    lat, lon, _, _, _ = grid(17, 32)
+    shape = (1, 3, len(lat), len(lon))
+    coordinates = {"time": [np.datetime64("2020-09-01")], "pressure": [150., 200., 250.],
+                   "latitude": np.rad2deg(lat), "longitude": np.rad2deg(lon)}
+    dimensions = ("time", "pressure", "latitude", "longitude")
+    source, reference, output = tmp_path / "input.nc", tmp_path / "ref.nc", tmp_path / "output.nc"
+    xr.Dataset({"u": (dimensions, np.zeros(shape)), "v": (dimensions, np.zeros(shape)),
+                "w": (dimensions, np.ones(shape))}, coords=coordinates).to_netcdf(source)
+    components = ["total", "horizontal_isotropic", "horizontal_deviatoric", "vertical_normal", "mixed"]
+    xr.Dataset({"transfer": (("formulation", "latitude", "longitude", "component"),
+                             np.zeros((2, len(lat), len(lon), 5)))},
+               coords={"formulation": ["increment", "les"], "latitude": coordinates["latitude"],
+                       "longitude": coordinates["longitude"], "component": components},
+               attrs={"source": str(source), "time_utc": "2020-09-01", "pressure_pa": 20000.,
+                      "g_support_radius_m": 1000000., "normalization": "none"}).to_netcdf(reference)
+    monkeypatch.setattr("sys.argv", ["benchmark", "--input", str(source), "--reference", str(reference),
+                                    "--output", str(output), "--lmax", "6"])
+    benchmark_les()
+    with xr.open_dataset(output) as result:
+        assert result.transfer.shape == (len(lat), len(lon), 5)
+        assert result.filtered_velocity_product.shape == (len(lat), len(lon), 3, 3)
+        assert result.attrs["product_analysis_lmax"] == 12
+    assert output.with_suffix(".json").exists()
+    with pytest.raises(FileExistsError):
+        benchmark_les()

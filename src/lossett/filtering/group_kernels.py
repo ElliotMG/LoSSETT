@@ -136,9 +136,8 @@ def mollifier_les_fiber_moments(mu, angular_scale, *, tolerance=1e-9, max_nodes=
 _PANEL_NODES = 32
 
 
-@lru_cache(maxsize=32)
-def _mollifier_spectral_coefficients(angular_scale, degree):
-    """Squared scalar multipliers of the standard mollifier, weighted by 2l+1.
+def _mollifier_scalar_multipliers(angular_scale, degree):
+    """Signed scalar multipliers of the standard mollifier.
 
     The multipliers are integrals of the mollifier against P_l. They are built
     with composite Gauss-Legendre panels in the colatitude and the three-term
@@ -163,6 +162,13 @@ def _mollifier_spectral_coefficients(angular_scale, degree):
             previous, current = current, following
             multiplier[order + 1] = weighted @ current
     multiplier /= multiplier[0]
+    return multiplier
+
+
+@lru_cache(maxsize=32)
+def _mollifier_spectral_coefficients(angular_scale, degree):
+    """Squared scalar multipliers of the standard mollifier, weighted by 2l+1."""
+    multiplier = _mollifier_scalar_multipliers(angular_scale, degree)
     return (2 * np.arange(degree + 1) + 1) * multiplier**2
 
 
