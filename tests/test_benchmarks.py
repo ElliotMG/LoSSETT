@@ -5,8 +5,12 @@ import pytest
 import xarray as xr
 
 from benchmarks.flowsieve_horizontal import compare, prepare
+from benchmarks.fft_scaling import main as fft_scaling
 from benchmarks.harmonic_bandwidth import main as bandwidth_sweep
+from benchmarks.harmonic_scaling import main as harmonic_scaling
 from benchmarks.harmonic_vertical import main as vertical_sweep
+from benchmarks.pairwise_scaling import main as pairwise_scaling
+from experiments.group_filter.pairwise_pilot.dyamond_fast_maps import MapCalculator
 from tests.test_harmonic_manufactured_transfer import radial_flow_reference
 
 
@@ -136,3 +140,53 @@ def test_vertical_sweep_rejects_invalid_steps(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         vertical_sweep()
     assert not output.exists()
+
+
+def test_full_backend_benchmarks_match_pairwise_reference(tmp_path, monkeypatch):
+    lat = np.linspace(-np.pi / 2, np.pi / 2, 17)
+    lon = np.arange(32) * 2 * np.pi / 32
+    latitude, longitude = np.meshgrid(lat, lon, indexing="ij")
+    factors = np.array([0.8, 1., 1.2])[:, None, None]
+    fields = {
+        "u": factors * np.cos(latitude),
+        "v": factors * np.sin(latitude) * np.cos(latitude),
+        "w": factors * (1. + np.sin(latitude) + 0.2 * np.cos(latitude) * np.cos(longitude)),
+    }
+    source = tmp_path / "input.nc"
+    xr.Dataset(
+        {name: (("time", "pressure", "latitude", "longitude"), values[None])
+         for name, values in fields.items()},
+        coords={"time": [np.datetime64("2020-09-01")], "pressure": [150., 200., 250.],
+                "latitude": np.rad2deg(lat), "longitude": np.rad2deg(lon)},
+    ).to_netcdf(source)
+    pairwise_dir = tmp_path / "pairwise"
+    monkeypatch.setattr("sys.argv", ["benchmark", "--input", str(source), "--output-dir", str(pairwise_dir),
+                                    "--support-km", "16000", "--repetitions", "2"])
+    pairwise_scaling()
+    report = json.loads((pairwise_dir / "summary.json").read_text())
+    assert len(report["records"]) == 2
+    assert all(row["peak_rss_kib"] > 0 and row["compute"]["wall_seconds"] > 0 for row in report["records"])
+    reference = pairwise_dir / "rep_1.nc"
+    baseline = MapCalculator(source, 16000.)
+    with xr.open_dataset(reference) as saved:
+        for row, col in ((0, 0), (8, 7), (16, 0)):
+            for method_index, method in enumerate((baseline.increment_at, baseline.les_at)):
+                expected, mass = method(row, col, decomposition=True)
+                np.testing.assert_allclose(saved.transfer.values[method_index, row, col], expected,
+                                           rtol=2e-8, atol=1e-14)
+                np.testing.assert_allclose(saved.kernel_mass.values[method_index, row, col], mass,
+                                           rtol=0, atol=1e-12)
+    fft_dir = tmp_path / "fft"
+    monkeypatch.setattr("sys.argv", ["benchmark", "--input", str(source), "--reference", str(reference),
+                                    "--output-dir", str(fft_dir), "--support-km", "16000",
+                                    "--threads", "1", "--repetitions", "1"])
+    fft_scaling()
+    fft_report = json.loads((fft_dir / "summary.json").read_text())
+    assert np.asarray(fft_report["records"][0]["max_transfer_difference_by_formulation_component"]).shape == (2, 5)
+    harmonic_dir = tmp_path / "harmonic"
+    monkeypatch.setattr("sys.argv", ["benchmark", "--input", str(source), "--reference", str(reference),
+                                    "--output-dir", str(harmonic_dir), "--support-km", "16000",
+                                    "--lmax", "3", "--threads", "1", "--repetitions", "1"])
+    harmonic_scaling()
+    harmonic_report = json.loads((harmonic_dir / "summary.json").read_text())
+    assert np.asarray(harmonic_report["records"][0]["reference_comparison"]["rms_difference"]).shape == (2, 5)

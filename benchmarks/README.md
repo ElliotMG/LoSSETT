@@ -10,7 +10,7 @@ that supports NetCDF writes; large runs should use a batch allocation.
 | --- | --- | --- |
 | Convergence | Fixed-input nested grids, calculation-bandwidth sweeps, sampled pairwise comparisons and manufactured vertical refinement. | Vertical convergence on independently resolved atmospheric levels and input-information convergence. Reducing an interpolated vertical stencil does not add vertical information. |
 | Accuracy | Manufactured regression tests, sampled pairwise references, component closure and experimental local-budget checks. | Broader independent global accuracy and conservation checks, including boundaries and realistic vertical structure. |
-| Performance | Repeated harmonic thread scaling with process RSS; existing experimental FFT and Numba timings. | A consistent repeated runtime, peak-memory and thread-scaling comparison for all three backends. |
+| Performance | Fresh-process harmonic, FFT and complete combined pairwise timings and peak RSS. Harmonic supports transform thread scaling. | Controlled real-field three-backend comparisons, pairwise process partitioning and demonstrated FFT thread scaling. |
 | Cross-code | External FlowSieve horizontal Gaussian comparison, with native output and the connection-adjusted diagnostic reported separately. | Equivalent-work stage timings and an explicitly timed diagnostic; the native executable performs additional work and its projection is not timed. |
 | Reproducibility | Input preparation tools, configurable drivers, JSON/NetCDF results and provenance in the scaling and FlowSieve reports. | Consistent provenance, dependency and build configuration capture across all experiments and preprocessing steps. |
 
@@ -76,6 +76,44 @@ and records process time, compute time, peak RSS, Git state and input
 checksum. Runs are sequential; filesystem cache, node sharing and CPU
 placement may affect timing. Peak RSS refers to each Python process and is
 reported in KiB on Linux.
+
+## Complete pairwise and FFT maps
+
+```bash
+PYTHONPATH=src:. python -m benchmarks.pairwise_scaling \
+  --input /path/to/filtered.nc --output-dir /path/to/new-pairwise-results \
+  --support-km 2000 --repetitions 3
+PYTHONPATH=src:. python -m benchmarks.fft_scaling \
+  --input /path/to/filtered.nc --reference /path/to/new-pairwise-results/rep_1.nc \
+  --output-dir /path/to/new-fft-results --support-km 2000 --threads 1 4 8 --repetitions 3
+PYTHONPATH=src:. python -m benchmarks.harmonic_scaling \
+  --input /path/to/filtered.nc --reference /path/to/new-pairwise-results/rep_1.nc \
+  --output-dir /path/to/new-harmonic-results --support-km 2000 \
+  --lmax 63 --threads 1 4 8 --repetitions 3
+```
+
+These are complete 150/200/250 hPa maps with both formulations, the total
+and four decomposition entries. The pairwise driver uses the combined
+fused-increment, cached-LES and bounded-ring calculator used by the monthly
+pilot, now copied into this repository; it evaluates pole origins once.
+The FFT driver checks all components and masses against the pairwise map.
+The harmonic driver reports per-component errors against it, rather than
+requiring agreement: harmonic derivatives, nonlinear projections and
+continuous normalization differ from the finite-difference and native-grid
+quadrature of the pairwise and FFT implementations.
+
+Each repetition runs in a fresh process with output, log, per-run metrics
+and a summary. Process wall time includes startup and I/O; setup, compute
+and output timings have different boundaries between implementations and
+should be compared explicitly rather than added indiscriminately.
+Pairwise compute includes Numba compilation or cache loading and ring
+construction, and is serial over origins. FFT compute includes kernel
+construction or validated cache reads; `--kernel-cache` selects an existing
+cache. The FFT workflow sets `OMP_NUM_THREADS`, but that does not establish
+that its kernels use those threads. Harmonic threads control its transforms.
+Peak RSS covers the whole individual Python process, not a process tree.
+Node sharing, CPU placement and filesystem/Numba cache state are uncontrolled;
+these commands do not measure distributed or multi-process scaling.
 
 ## External FlowSieve horizontal transfer
 

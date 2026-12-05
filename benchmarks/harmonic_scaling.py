@@ -29,6 +29,7 @@ def file_hash(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--reference", type=Path, help="decomposed pairwise reference on the same input grid")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--lmax", type=int, required=True)
     parser.add_argument("--support-km", type=float, default=1000.)
@@ -40,6 +41,7 @@ def main():
     if args.lmax < 2 or not np.isfinite(args.support_km) or args.support_km <= 0:
         parser.error("degree must be at least two and support must be positive and finite")
     source = args.input.resolve(strict=True)
+    reference_path = None if args.reference is None else args.reference.resolve(strict=True)
     directory = args.output_dir.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True)
@@ -57,6 +59,8 @@ def main():
             command = [sys.executable, "-m", "experiments.group_filter.benchmark_harmonic_paired",
                        "--input", str(source), "--output", str(output), "--lmax", str(args.lmax),
                        "--support-km", str(args.support_km), "--threads", str(threads), "--output-dtype", "float64"]
+            if reference_path is not None:
+                command.extend(("--reference", str(reference_path)))
             log_path = output.with_suffix(".log")
             print(f"threads={threads} repetition={repetition}", flush=True)
             start = time.perf_counter()
@@ -80,6 +84,10 @@ def main():
                             "compute_wall_seconds": metrics["compute_wall_seconds"],
                             "increment_wall_seconds": metrics["increment_wall_seconds"],
                             "les_wall_seconds": metrics["les_wall_seconds"],
+                            "reference_comparison": ({key: metrics[key] for key in
+                                                      ("max_absolute_difference", "rms_difference",
+                                                       "reference_absolute_peak", "max_difference_over_reference_peak")}
+                                                     if reference_path is not None else None),
                             "peak_rss_kib": metrics["peak_rss_kib"], "output": str(output),
                             "log": str(log_path)})
     keys = ("process_wall_seconds", "compute_wall_seconds", "increment_wall_seconds",
@@ -87,6 +95,8 @@ def main():
     medians = {str(n): {key: statistics.median(row[key] for row in records if row["threads"] == n)
                         for key in keys} for n in args.threads}
     summary = {"input": str(source), "input_sha256": file_hash(source), "lmax": args.lmax,
+               "reference": None if reference_path is None else str(reference_path),
+               "reference_sha256": None if reference_path is None else file_hash(reference_path),
                "support_km": args.support_km, "repetitions": args.repetitions, "records": records,
                "medians": medians, "git_revision": revision.stdout.strip(), "git_status": status.stdout,
                "python": sys.version, "platform": platform.platform(), "host": platform.node(),
