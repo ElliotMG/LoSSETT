@@ -1,4 +1,7 @@
 import json
+from pathlib import Path
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -8,13 +11,26 @@ from experiments.group_filter.benchmark_harmonic_paired import main as benchmark
 from experiments.group_filter.benchmark_harmonic_resolution import main as benchmark_resolution
 from experiments.group_filter.benchmark_matched_harmonic_fft import main as benchmark_matched
 from experiments.group_filter.fft_increment_split import reconstruct_increment
-from experiments.group_filter.harmonic_derivatives import spectral_shell_fields
-from experiments.group_filter.harmonic_increment_filter import _shell_moments, calculate_increment
-from experiments.group_filter.harmonic_vector_filter import _filter_spin, _response
+from lossett.calc.harmonic_derivatives import spectral_shell_fields
+from lossett.calc.harmonic_increment_filter import _shell_moments, calculate_increment
+from lossett.calc.harmonic_vector_filter import _filter_spin, _response
 from experiments.group_filter.validate_harmonic_increment_real import main as validate_origins
 from experiments.group_filter.validate_harmonic_les_real import main as validate_les_origins
 from lossett.calc.group_increments import group_increment_shell
 from tests.test_harmonic_vector_filter import cc_weights, grid
+
+
+def test_harmonic_package_imports_without_experiment_checkout(tmp_path):
+    source = Path(__file__).resolve().parents[1] / "src"
+    code = (
+        "import sys; "
+        f"sys.path.insert(0, {str(source)!r}); "
+        "import lossett.calc.harmonic_increment_filter; "
+        "import lossett.calc.harmonic_les_filter; "
+        "assert not any(name == 'experiments' or name.startswith('experiments.') for name in sys.modules)"
+    )
+    process = subprocess.run([sys.executable, "-I", "-c", code], cwd=tmp_path, capture_output=True, text=True)
+    assert process.returncode == 0, process.stderr
 
 
 def test_increment_moments_and_decomposition_against_pairwise():

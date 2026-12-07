@@ -26,10 +26,14 @@ packages = [
 
 [project.optional-dependencies]
 benchmark = ["ducc0"]
+harmonic = ["ducc0"]
 acceleration = ["numba"]
 
 [project.urls]
 repository = "https://github.com/ElliotMG/LoSSETT"
+
+[project.scripts]
+lossett = "lossett.cli:main"
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]

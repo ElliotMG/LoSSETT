@@ -8,10 +8,10 @@ import xarray as xr
 
 from experiments.group_filter.benchmark_harmonic_les import main as benchmark_les
 from experiments.group_filter.fft_les_filter import reconstruct_les
-from experiments.group_filter.harmonic_derivatives import spectral_shell_fields
-from experiments.group_filter.harmonic_les_filter import calculate_les
+from lossett.calc.harmonic_derivatives import spectral_shell_fields
+from lossett.calc.harmonic_les_filter import calculate_les
 from experiments.group_filter.harmonic_les_grid_refinement import main as grid_refinement
-from experiments.group_filter.harmonic_vector_filter import (
+from lossett.calc.harmonic_vector_filter import (
     _gaussian_scalar_multipliers, filter_tensor, filter_velocity, filter_velocity_product,
 )
 from lossett.calc.group_filter import group_filter_shell

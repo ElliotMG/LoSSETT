@@ -86,6 +86,48 @@ def test_radial_flow_analytic_transfers_include_poles(scale, reverse):
     np.testing.assert_allclose(increment, expected_increment, rtol=0, atol=1e-10)
 
 
+def test_shallow_boussinesq_radial_flow_and_height_pressure_equivalence():
+    lat = np.linspace(-np.pi / 2, np.pi / 2, 17)
+    lon = np.arange(32) * 2 * np.pi / 32
+    z = np.array([-1., 0., 1.])
+    radii = 10. + z
+    density, gravity = 2., 3.
+    pressure = 100. - density * gravity * z
+    amplitudes = np.array([0.8, 1., 1.2])
+    mu = np.broadcast_to(np.sin(lat)[:, None], (len(lat), len(lon)))
+    w = amplitudes[:, None, None] * mu
+    zero = np.zeros_like(w)
+    scale = 0.35
+    h = mollifier_response(scale, 3)
+    g = h**2
+    p2 = (3 * mu**2 - 1) / 2
+    p3 = (5 * mu**3 - 3 * mu) / 2
+    second = 1 / 3 + 2 * g[2] * p2 / 3 - 2 * g[1] * mu**2 + mu**2
+    third = (3 * g[1] * mu / 5 + 2 * g[3] * p3 / 5
+             - 3 * mu * (1 / 3 + 2 * g[2] * p2 / 3) + 3 * g[1] * mu**3 - mu**3)
+    rate = (amplitudes[2] - amplitudes[0]) / 2
+    flux_rate = (amplitudes[2]**3 - amplitudes[0]**3) / 2 * third
+    increment_normal = -0.25 * (flux_rate + 3 * rate * mu * second)
+    stress = 1 / 3 + 2 * h[2] * p2 / 3 - (h[1] * mu)**2
+    les_normal = -stress * h[1] * mu * rate
+    empty = np.zeros_like(mu)
+    options = dict(lmax=8, fluid="boussinesq", atmosphere="shallow", shallow_radius=10.)
+    for calculate, normal in ((calculate_increment, increment_normal), (calculate_les, les_normal)):
+        height_result = calculate(
+            lat, lon, radii, z, None, None, zero, zero, w, scale,
+            coordinate_type="height", **options,
+        )
+        pressure_result = calculate(
+            lat, lon, radii, pressure, np.full(3, density), gravity, zero, zero, w, scale,
+            coordinate_type="pressure", **options,
+        )
+        if calculate is calculate_les:
+            height_result, pressure_result = height_result[0], pressure_result[0]
+        expected = np.stack((normal, empty, empty, normal, empty), axis=-1)
+        np.testing.assert_allclose(height_result, expected, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(pressure_result, height_result, rtol=0, atol=1e-12)
+
+
 def test_three_dimensional_les_against_pairwise_filter_and_analytic_strain():
     """Compare rotation, degree-two divergent flow and radial flow at four origins."""
     latitude = np.linspace(-np.pi / 2, np.pi / 2, 17)

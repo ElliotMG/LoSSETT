@@ -77,13 +77,17 @@ def latlon_shell_fields(latitude, longitude, eastward, northward, radial, *, rad
     return normal, velocity, grad, gradw
 
 
-def full_velocity_gradient(normal, velocity, horizontal_gradient, radial_scalar_gradient, radial_derivative, radius):
+def full_velocity_gradient(normal, velocity, horizontal_gradient, radial_scalar_gradient, radial_derivative, radius,
+                           *, atmosphere="deep"):
     """Reconstruct the full Cartesian Jacobian from intrinsic shell and radial derivatives."""
+    if atmosphere not in ("deep", "shallow"):
+        raise ValueError("atmosphere must be 'deep' or 'shallow'")
     projector = np.eye(3) - normal[..., :, None] * normal[..., None, :]
     radial = np.sum(velocity * normal, axis=-1)
     tangential = velocity - radial[..., None] * normal
-    return (horizontal_gradient + radial[..., None, None] * projector / radius
-            + normal[..., :, None] * (radial_scalar_gradient - tangential / radius)[..., None, :]
+    curvature = 1 / radius if atmosphere == "deep" else 0.
+    return (horizontal_gradient + curvature * radial[..., None, None] * projector
+            + normal[..., :, None] * (radial_scalar_gradient - curvature * tangential)[..., None, :]
             + radial_derivative[..., :, None] * normal[..., None, :])
 
 

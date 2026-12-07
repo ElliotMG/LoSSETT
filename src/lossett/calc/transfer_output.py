@@ -103,6 +103,8 @@ def write_transfer_dataset(dataset, path):
         try:
             encoding = {}
             for name in ("transfer", "kernel_mass"):
+                if name not in dataset:
+                    continue
                 sizes = dataset[name].sizes
                 chunks = tuple(min(sizes[dim], 128 if dim == "latitude" else 256 if dim == "longitude" else 1)
                                for dim in dataset[name].dims)

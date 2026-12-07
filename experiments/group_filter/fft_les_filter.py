@@ -3,8 +3,7 @@
 import numpy as np
 
 from experiments.group_filter.disk_group_fft import PAIRS
-from lossett.calc.group_filter import les_transfer_decomposition
-from lossett.calc.group_increments import full_velocity_gradient, latlon_shell_fields
+from lossett.calc.spherical_les_reconstruction import reconstruct_les
 
 
 def prepare_les_fields(latitude, longitude, velocity, weights):
@@ -64,34 +63,3 @@ def evaluate_les_row(fields, row, target_rows, kernels):
     vector = np.einsum("lij,lj->li", rotation, vector_local)
     tensor = np.einsum("lia,lab,ljb->lij", rotation, tensor_local, rotation)
     return vector, tensor, mass
-
-
-def reconstruct_les(latitude, longitude, radii, pressure, density, gravity, vectors, tensors, *,
-                    shell_fields=latlon_shell_fields):
-    """Reconstruct total and four LES parts using the pressure-level stencil."""
-    latitude, longitude = np.asarray(latitude), np.asarray(longitude)
-    radii, pressure, density = np.asarray(radii), np.asarray(pressure), np.asarray(density)
-    vectors, tensors = np.asarray(vectors), np.asarray(tensors)
-    shape = (len(latitude), len(longitude))
-    if (radii.shape != (3,) or pressure.shape != (3,) or density.shape != (3,)
-            or vectors.shape != (3, *shape, 3) or tensors.shape != (*shape, 3, 3)
-            or not all(np.isfinite(a).all() for a in (radii, pressure, density, vectors, tensors))
-            or np.any(radii <= 0) or np.any(density <= 0) or not np.isfinite(gravity) or gravity <= 0
-            or not (np.all(np.diff(pressure) > 0) or np.all(np.diff(pressure) < 0))):
-        raise ValueError("invalid three-level LES fields or pressure reference")
-    lat, lon = np.meshgrid(latitude, longitude, indexing="ij")
-    east = np.stack((-np.sin(lon), np.cos(lon), np.zeros_like(lon)), axis=-1)
-    north = np.stack((-np.sin(lat) * np.cos(lon), -np.sin(lat) * np.sin(lon), np.cos(lat)), axis=-1)
-    normal = np.stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)), axis=-1)
-    middle = vectors[1]
-    u = np.sum(middle * east, axis=-1)
-    v = np.sum(middle * north, axis=-1)
-    w = np.sum(middle * normal, axis=-1)
-    normal, middle, horizontal, gradw = shell_fields(latitude, longitude, u, v, w, radius=radii[1])
-    radial = np.gradient(vectors, pressure, axis=0, edge_order=2)[1] * (-density[1] * gravity)
-    gradient = full_velocity_gradient(normal, middle, horizontal, gradw, radial, radii[1])
-    stress = (tensors + np.swapaxes(tensors, -1, -2)) / 2 - middle[..., :, None] * middle[..., None, :]
-    total = -np.sum(stress * gradient, axis=(-2, -1))
-    parts = les_transfer_decomposition(stress, gradient, normal)
-    return np.stack((total, parts["horizontal_isotropic"], parts["horizontal_deviatoric"],
-                     parts["vertical_normal"], parts["mixed"]), axis=-1)
