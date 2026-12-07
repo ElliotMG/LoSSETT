@@ -156,6 +156,35 @@ def test_cartesian_same_kernel_uses_requested_radius_for_both_transfers(tmp_path
         assert out.attrs["kernel_relationship"] == "same"
         actual = out.transfer.sel(x=origin[0], y=origin[1]).values[0, 0, 0, :, 0]
         np.testing.assert_allclose(actual, [inc["transfer"], -np.sum(stress * grad_mean)], atol=2e-15)
+
+
+@pytest.mark.parametrize("fluid", ["boussinesq", "anelastic"])
+def test_cartesian_horizontal_velocity_mode_matches_explicit_zero_w(tmp_path, fluid):
+    source = tmp_path / "source.nc"
+    _input(source)
+    with xr.open_dataset(source) as opened:
+        ds = opened.load()
+    no_w, zero_w = tmp_path / "no_w.nc", tmp_path / "zero_w.nc"
+    ds.drop_vars("w").to_netcdf(no_w)
+    ds.assign(w=xr.zeros_like(ds.w)).to_netcdf(zero_w)
+    mode_dir, reference_dir = tmp_path / "mode", tmp_path / "reference"
+    mode_dir.mkdir()
+    reference_dir.mkdir()
+    common = ["--fluid", fluid]
+    if fluid == "anelastic":
+        common += ["--reference-density", "1.2", "1", "0.8"]
+    with pytest.warns(UserWarning, match="support diameter"):
+        main(_args(no_w, mode_dir) + common + ["--horizontal-only", "horizontal-velocity"])
+    with pytest.warns(UserWarning, match="support diameter"):
+        main(_args(zero_w, reference_dir) + common)
+    with xr.open_dataset(mode_dir / "transfer.nc") as actual, \
+            xr.open_dataset(reference_dir / "transfer.nc") as expected:
+        np.testing.assert_allclose(actual.transfer, expected.transfer, rtol=0, atol=1e-14)
+        assert np.max(np.abs(actual.transfer.sel(component="total"))) > 1e-8
+        assert actual.attrs["horizontal_only"] == "horizontal-velocity"
+        assert actual.attrs["input_variable_names"] == "u, v"
+
+
 @pytest.mark.parametrize("fluid", ["boussinesq", "anelastic"])
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("unit", ["Pa", "hPa"])

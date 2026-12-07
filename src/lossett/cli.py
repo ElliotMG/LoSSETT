@@ -170,7 +170,7 @@ def _check_supported(args):
         (args.vertical_coordinate_type, ("z", "p"), "theta coordinates"),
         (args.vertical_velocity_type, ("w",), "pressure velocity"),
         (args.surface_intersection, ("not-implemented",), "surface intersection handling"),
-        (args.horizontal_only, (None,), "horizontal-only diagnostics"),
+        (args.horizontal_only, (None, "horizontal-velocity"), "horizontal-derivative-only diagnostics"),
         (args.kernel, ("mollifier",), "this kernel"),
         (args.increment_position, ("endpoint",), "midpoint increments"),
     ):
@@ -376,7 +376,10 @@ def _velocity_inputs(ds, args, xname, yname):
     if len(set(dims)) != 4:
         raise ValueError("time, vertical, and horizontal coordinate names must be distinct")
     arrays = []
-    for name in (args.u_variable, args.v_variable, vname):
+    names = (args.u_variable, args.v_variable) if args.horizontal_only == "horizontal-velocity" else (
+        args.u_variable, args.v_variable, vname
+    )
+    for name in names:
         variable = ds[name]
         if set(variable.dims) != set(dims) or variable.ndim != 4:
             raise ValueError(f"{name} must have exactly the selected time, vertical and horizontal dimensions")
@@ -384,6 +387,8 @@ def _velocity_inputs(ds, args, xname, yname):
         if unit and unit not in {"m/s", "ms-1", "ms^-1", "ms**-1", "ms**(-1)", "m.s-1"}:
             raise ValueError(f"{name} must be a velocity in m/s")
         arrays.append(variable.transpose(*dims))
+    if args.horizontal_only == "horizontal-velocity":
+        arrays.append(xr.zeros_like(arrays[0]))
     return dims, arrays, vname
 
 
@@ -496,11 +501,16 @@ def _calculate(ds, args):
                "input_time_indices": ", ".join(map(str, time_indices)),
                "sign_convention": "positive transfer is downscale", "velocity_source": str(Path(args.input).resolve()),
                "input_history": str(ds.attrs.get("history", "unknown")),
+               "horizontal_only": args.horizontal_only or "off",
+               "velocity_treatment": ("vertical velocity set to zero; input vertical velocity not read"
+                                      if args.horizontal_only == "horizontal-velocity" else "full velocity"),
                "prefilter_history": args.prefilter_history or str(ds.attrs.get("prefilter_history", "unknown")),
                "collocation_history": args.collocation_history or str(ds.attrs.get("collocation_history", "unknown")),
                "software_version": package_version, "software_revision": revision, "software_worktree": state,
                "ducc0_version": ducc0.__version__,
-               "input_variable_names": ", ".join((args.u_variable, args.v_variable, vname)),
+               "input_variable_names": ", ".join((args.u_variable, args.v_variable)
+                                                  if args.horizontal_only == "horizontal-velocity"
+                                                  else (args.u_variable, args.v_variable, vname)),
                "input_horizontal_coordinate_names": ", ".join((xname, yname)),
                "input_vertical_unit": unit,
                "resolved_config": json.dumps(resolved_config, sort_keys=True, allow_nan=False),
@@ -664,10 +674,15 @@ def _calculate_cartesian(ds, args):
                "time_selection_format": args.time_coord_sel_format, "input_time_indices": ", ".join(map(str, time_indices)),
                "sign_convention": "positive transfer is downscale", "velocity_source": str(Path(args.input).resolve()),
                "input_history": str(ds.attrs.get("history", "unknown")),
+               "horizontal_only": args.horizontal_only or "off",
+               "velocity_treatment": ("vertical velocity set to zero; input vertical velocity not read"
+                                      if args.horizontal_only == "horizontal-velocity" else "full velocity"),
                "prefilter_history": args.prefilter_history or str(ds.attrs.get("prefilter_history", "unknown")),
                "collocation_history": args.collocation_history or str(ds.attrs.get("collocation_history", "unknown")),
                "software_version": package_version, "software_revision": revision, "software_worktree": state,
-               "input_variable_names": ", ".join((args.u_variable, args.v_variable, vname)),
+               "input_variable_names": ", ".join((args.u_variable, args.v_variable)
+                                                  if args.horizontal_only == "horizontal-velocity"
+                                                  else (args.u_variable, args.v_variable, vname)),
                "input_horizontal_coordinate_names": ", ".join((xname, yname)),
                "input_vertical_unit": unit, "resolved_config": json.dumps(resolved, sort_keys=True, allow_nan=False),
                "limitations": "periodic discrete convolution; nonlinear products are not dealiased; convergence is not guaranteed"},

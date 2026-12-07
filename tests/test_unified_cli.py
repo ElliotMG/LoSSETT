@@ -128,11 +128,40 @@ def test_cli_rejects_missing_stencil_neighbours_and_bad_coordinate_units(tmp_pat
         main(_arguments(path, tmp_path))
 
 
+@pytest.mark.parametrize("atmosphere", ["shallow", "deep"])
+def test_spherical_horizontal_velocity_mode_matches_explicit_zero_w(tmp_path, atmosphere):
+    source = tmp_path / "source.nc"
+    ds = _input(source)
+    latitude = np.deg2rad(ds.lat.values)[None, None, :, None]
+    vertical = 1 + ds.z.values[None, :, None, None] / 10
+    ds["u"].values[:] = vertical * np.cos(latitude)
+    ds["v"].values[:] = vertical * np.sin(latitude) * np.cos(latitude)
+    no_w, zero_w = tmp_path / "no_w.nc", tmp_path / "zero_w.nc"
+    ds.drop_vars("w").to_netcdf(no_w)
+    ds.assign(w=xr.zeros_like(ds.w)).to_netcdf(zero_w)
+    mode_dir, reference_dir = tmp_path / "mode", tmp_path / "reference"
+    mode_dir.mkdir()
+    reference_dir.mkdir()
+    common = ["--atmosphere", atmosphere, "--compute-decomposition", "--output-dtype", "float64"]
+    with pytest.warns(UserWarning, match="support diameter"):
+        main(_arguments(no_w, mode_dir) + common + ["--horizontal-only", "horizontal-velocity"])
+    with pytest.warns(UserWarning, match="support diameter"):
+        main(_arguments(zero_w, reference_dir) + common)
+    with xr.open_dataset(mode_dir / "transfer.nc") as actual, \
+            xr.open_dataset(reference_dir / "transfer.nc") as expected:
+        np.testing.assert_allclose(actual.transfer, expected.transfer, rtol=0, atol=1e-14)
+        assert np.max(np.abs(actual.transfer.sel(component="total"))) > 1e-8
+        assert actual.attrs["horizontal_only"] == "horizontal-velocity"
+        assert actual.attrs["input_variable_names"] == "u, v"
+        assert "not read" in actual.attrs["velocity_treatment"]
+
+
 @pytest.mark.parametrize("options, message", [
     (["--boundary", "limited-area"], "global-sphere"),
     (["--vertical-velocity-type", "omega"], "pressure velocity"),
     (["--increment-position", "midpoint"], "midpoint increments"),
     (["--kernel", "heat"], "kernel"),
+    (["--horizontal-only", "horizontal-derivatives"], "horizontal-derivative-only"),
 ])
 def test_planned_options_fail_explicitly(tmp_path, options, message):
     args = _parser().parse_args(_arguments(tmp_path / "input.nc", tmp_path) + options)

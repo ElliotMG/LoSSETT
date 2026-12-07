@@ -5,7 +5,7 @@ the global spherical-harmonic backend and periodic Cartesian FFT backend, with g
 endpoint increments, a standard mollifier H and matched G = H * H by default.
 Both backends also support the same kernel for G and H. The
 interface accepts planned choices for other backends, kernels, boundaries,
-surface-intersection handling, horizontal-only diagnostics, pressure velocity,
+surface-intersection handling, horizontal-derivative-only diagnostics, pressure velocity,
 potential-temperature levels and midpoint increments, but rejects them with
 an explicit error. Do not interpret a listed choice as an implemented feature.
 The existing commands remain available.
@@ -34,6 +34,14 @@ requires an explicitly anchored hydrostatic pressure-radius profile.
 The spectral sampling and bandwidth must
 be checked for convergence; choosing the maximum grid bandlimit is not an
 accuracy guarantee. All requested maps are currently held in memory.
+
+With `--horizontal-only horizontal-velocity`, both implemented backends set
+vertical velocity to zero **before** filtering and calculating transfer, and
+do not read an input vertical-velocity variable. This computes the transfer
+of the horizontal velocity field; it is not the full three-dimensional
+transfer with vertical derivatives selectively omitted. Time and three
+vertical levels are still required, as is `--vertical-velocity-type w`.
+The output records this treatment and the variables actually read.
 
 The Cartesian FFT path accepts height- or pressure-coordinate Boussinesq and
 anelastic inputs. Pressure surfaces are treated as flat reference-height
@@ -121,19 +129,19 @@ not the older harmonic-specific CLI.
 | `--levels` | Required | One or more exact input coordinate values at which output is requested, in input units. |
 | `--stencil` | Automatic | Three exact input level values in input order, with the output level in the middle; currently supported for a single output level. By default the immediate neighbours are used, so endpoints are rejected. |
 | `--gravity` | 9.81 | Positive gravitational acceleration in m s-2. |
-| `--vertical-velocity-type` | Required | `w` or planned `omega`; only geometric velocity `w` is implemented. |
+| `--vertical-velocity-type` | Required | `w` or planned `omega`; only geometric velocity `w` is implemented, including in horizontal-velocity-only mode. |
 | `--x-coordinate` | `latitude` (spherical), `x` (Cartesian) | First horizontal coordinate name. |
 | `--y-coordinate` | `longitude` (spherical), `y` (Cartesian) | Second horizontal coordinate name. |
 | `--u-variable` | `u` | Eastward or x velocity variable name. |
 | `--v-variable` | `v` | Northward or y velocity variable name. |
-| `--vertical-velocity-variable` | `w` | Geometric vertical velocity variable name. |
+| `--vertical-velocity-variable` | `w` | Geometric vertical velocity variable name; not read in horizontal-velocity-only mode. |
 | `--time-coordinate` | `time` | Time coordinate and dimension name; it must decode as datetime64. |
 | `--times` | Required | One or more unique time indices or exact datetimes, according to `--time-coord-sel-format`. |
 | `--time-coord-sel-format` | `index` | `index` or `datetime`. Datetimes must match exactly; timezone-aware inputs are interpreted in UTC. |
 | `--subdomain` | Whole input domain | Four bounds `x_min x_max y_min y_max` in input coordinate units; selects output origins only. |
 | `--boundary` | `global-sphere` (spherical), `periodic` (Cartesian) | The planned `limited-area` option is not implemented. |
 | `--surface-intersection` | `not-implemented` | No surface-intersection check is performed; `error`, `mask` and `truncate` are reserved but not implemented. |
-| `--horizontal-only` | Off | Planned `horizontal-derivatives` and `horizontal-velocity` diagnostics; neither is implemented. |
+| `--horizontal-only` | Off | `horizontal-velocity` sets vertical velocity to zero before calculation; `horizontal-derivatives` is planned and not implemented. |
 | `--backend` | `auto` | Spherical `auto` selects `harmonic`; Cartesian `auto` selects `fft`. Spherical FFT and pairwise are not yet connected. |
 | `--transfer-type` | Required | `increment`, `les`, or `both`. |
 | `--compute-decomposition`, `--no-compute-decomposition` | Off | Include or omit the four components along with the total. |
