@@ -2,28 +2,8 @@
 
 import time
 
-import numpy as np
-from numba import njit
-
 from .les_row_cache_pilot import CachedLESMapCalculator
-from lossett.calc._group_numba import _transport
-
-
-@njit(cache=True)
-def filter_velocity_only(x, directions, velocity, weights, g, h, indices):
-    vector = np.zeros(3)
-    mass = 0.
-    for j in range(len(indices)):
-        target = indices[j]
-        y, v = directions[target], velocity[target]
-        transported = np.array(_transport(v[0], v[1], v[2], y[0], y[1], y[2], x[0], x[1], x[2]))
-        vr = np.dot(transported, x)
-        vh = transported - vr * x
-        weight = weights[target]
-        mass += weight * g[j]
-        for a in range(3):
-            vector[a] += weight * (h[j] * vh[a] + g[j] * vr * x[a])
-    return vector, mass
+from lossett.calc._group_numba import filter_velocity_only
 
 
 class VectorOuterLESMapCalculator(CachedLESMapCalculator):

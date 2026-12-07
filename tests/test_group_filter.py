@@ -34,6 +34,28 @@ def test_chunked_group_filter_samples_match_full_filter():
         np.testing.assert_allclose(sum(chunk[key] for chunk in chunks), expected[key], rtol=0, atol=1e-14)
 
 
+@pytest.mark.parametrize("origin", [[0., 0., 1.], [1., 0., 0.]])
+def test_numba_pairwise_les_filters_match_reference(origin):
+    pytest.importorskip("numba")
+    from lossett.calc._group_numba import filter_velocity_only, filter_velocity_tensor
+
+    points, weights = spherical_quadrature(8)
+    rng = np.random.default_rng(42)
+    vector = rng.normal(size=points.shape)
+    origin = np.asarray(origin)
+    indices = np.flatnonzero(points @ origin > 0.1)
+    moments = mollifier_les_fiber_moments(points[indices] @ origin, 0.7)
+    tensor = np.einsum("ni,nj->nij", vector[indices], vector[indices])
+    expected = _group_filter_samples(origin, points[indices], vector[indices], tensor, weights[indices], *moments)
+    filtered, product, mass = filter_velocity_tensor(origin, points, vector, weights, *moments, indices)
+    vector_only, vector_mass = filter_velocity_only(origin, points, vector, weights, *moments[:2], indices)
+    np.testing.assert_allclose(filtered, expected["vector"], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(product, expected["tensor"], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(mass, expected["kernel_mass"], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(vector_only, filtered, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(vector_mass, mass, rtol=1e-12, atol=1e-12)
+
+
 def test_spherical_les_parts_are_rotationally_invariant_and_sum_to_transfer():
     rng = np.random.default_rng(814)
     raw = rng.normal(size=(6, 3, 3))

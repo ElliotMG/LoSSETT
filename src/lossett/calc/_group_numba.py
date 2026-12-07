@@ -2,6 +2,7 @@
 
 import math
 
+import numpy as np
 from numba import njit
 
 
@@ -134,3 +135,47 @@ def accumulate_fused(x, u, directions, velocity, grad, gradw, weights, g, h, k, 
         fm += weight * dw * qh
     return (-0.25 * horizontal, structure, flux, m0, m1, m2, mass,
             -0.25 * iso, -0.25 * mixed, sh, sv, fn, fm)
+
+
+@njit(cache=True)
+def filter_velocity_tensor(x, directions, velocity, weights, g, h, k, indices):
+    vector = np.zeros(3)
+    tensor = np.zeros((3, 3))
+    mass = 0.
+    for j in range(len(indices)):
+        target = indices[j]
+        y, v = directions[target], velocity[target]
+        transported = np.array(_transport(v[0], v[1], v[2], y[0], y[1], y[2], x[0], x[1], x[2]))
+        vr = np.dot(transported, x)
+        vh = transported - vr * x
+        hh = np.dot(vh, vh)
+        gj, hj, kj = g[j], h[j], k[j]
+        weight = weights[target]
+        mass += weight * gj
+        for a in range(3):
+            vector[a] += weight * (hj * vh[a] + gj * vr * x[a])
+            for b in range(3):
+                projection = (1. if a == b else 0.) - x[a] * x[b]
+                tensor[a, b] += weight * (
+                    kj * vh[a] * vh[b] + (gj - kj) * hh * projection / 2
+                    + hj * vr * (vh[a] * x[b] + x[a] * vh[b])
+                    + gj * vr * vr * x[a] * x[b]
+                )
+    return vector, tensor, mass
+
+
+@njit(cache=True)
+def filter_velocity_only(x, directions, velocity, weights, g, h, indices):
+    vector = np.zeros(3)
+    mass = 0.
+    for j in range(len(indices)):
+        target = indices[j]
+        y, v = directions[target], velocity[target]
+        transported = np.array(_transport(v[0], v[1], v[2], y[0], y[1], y[2], x[0], x[1], x[2]))
+        vr = np.dot(transported, x)
+        vh = transported - vr * x
+        weight = weights[target]
+        mass += weight * g[j]
+        for a in range(3):
+            vector[a] += weight * (h[j] * vh[a] + g[j] * vr * x[a])
+    return vector, mass
