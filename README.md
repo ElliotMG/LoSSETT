@@ -33,7 +33,7 @@ They should not be treated as interchangeable command-line backends:
 
 | Workflow | Interface and output | Status |
 | --- | --- | --- |
-| [Unified CLI](docs/cli.md) | `lossett` or `python -m lossett.cli`, with CLI options or a TOML configuration. | Spherical harmonic and periodic Cartesian FFT workflows; other backends and some options are not yet connected. |
+| [Unified CLI](docs/cli.md) | `lossett` or `python -m lossett.cli`, with CLI options or a TOML configuration. | Spherical harmonic, FFT and pairwise, and periodic Cartesian FFT workflows; some options are not yet connected. |
 | [Group increments](docs/spherical.md#single-shell-zarr-workflow) | `python -m lossett.calc.compute_group_increments` writes shell and vertical-reconstruction Zarr stores. | Pairwise reference; expensive at large grids. |
 | [Group LES](docs/spherical.md#reference-so3-increment-calculation) | `python -m lossett.calc.compute_group_les` writes LES transfer, components and orientation factors. | Separate all-pairs reference workflow, not an increment backend. |
 | [Harmonic increment and LES](docs/harmonic.md) | Packaged numerical functions and a three-pressure-level CLI; experimental scripts also benchmark paired maps. | Requires the `harmonic` extra; numerical convergence must be checked. |
@@ -43,6 +43,8 @@ They should not be treated as interchangeable command-line backends:
 The reference and harmonic calculations differ in numerical operators and
 resolution requirements. The unified interface does not yet connect every
 backend. See the individual sections for input conventions and limitations.
+The [ERA5 tutorial](docs/era5-tutorial.md) demonstrates the unified CLI on a
+public pressure-level snapshot.
 
 ## Core functionality
 

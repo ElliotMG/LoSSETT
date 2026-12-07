@@ -10,6 +10,7 @@ surface-intersection handling, horizontal-derivative-only diagnostics, pressure 
 potential-temperature levels and midpoint increments, but rejects them with
 an explicit error. Do not interpret a listed choice as an implemented feature.
 The existing commands remain available.
+For a complete real-data example, see the [ERA5 tutorial](era5-tutorial.md).
 
 Install the harmonic dependency with `pip install 'lossett[harmonic]'`, or
 the pairwise dependency with `pip install 'lossett[acceleration]'`. The
