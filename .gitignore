@@ -17,6 +17,7 @@ log*
 *.png
 *.md
 !benchmarks/README.md
+!docs/*.md
 *.jpg
 *.txt
 # Checkpoints and caches
