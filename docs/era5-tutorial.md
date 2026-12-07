@@ -2,8 +2,9 @@
 
 This example downloads one public [ARCO-ERA5](https://github.com/google-research/arco-era5)
 snapshot and calculates local transfer at 200 hPa. It uses 00 UTC on
-1 September 2020, the full global 0.25° latitude–longitude grid, and the
-150, 200 and 250 hPa levels for the vertical stencil. The default CLI path
+1 September 2020 and the 150, 200 and 250 hPa levels for the vertical
+stencil. To keep the example quick, the 0.25° data are low-pass filtered and
+resampled to a global 2° grid. The default CLI path
 is spherical harmonics with a shallow atmosphere, matched mollifiers and
 float32 output.
 
@@ -15,7 +16,7 @@ used by fsspec in your chosen Python environment:
 
 ```bash
 pip install -e '.[harmonic]' aiohttp
-python -m tools.prepare_era5_tutorial --output era5_input.nc
+python -m tools.prepare_era5_tutorial --coarsen --output era5_input_2deg.nc
 ```
 
 The helper reads the anonymous public Zarr store over HTTPS. This downloads
@@ -39,37 +40,81 @@ The anelastic reference-density profile and 150 hPa reference radius use a US
 Standard Atmosphere, **not** ERA5 geopotential or density. The spherical pressure
 surfaces are reference-radius spheres, not actual sloping pressure surfaces.
 These choices are for a reproducible example, not a fully terrain-aware
-atmospheric budget. The input file records the assumptions.
+atmospheric budget. Before resampling, a spherical-harmonic cosine taper
+removes high-degree velocity structure; the input file records its pass and
+stop degrees. The resulting coarse field is intended to demonstrate the CLI,
+not establish scientifically converged transfers. The input records these
+assumptions.
 
-## Run with CLI defaults
+## Configure and run
 
-```bash
-mkdir era5_default
-lossett --input era5_input.nc --output-dir era5_default \
-  --geometry spherical --fluid anelastic \
-  --vertical-coordinate-type p --vertical-coordinate pressure \
-  --levels 200 --vertical-velocity-type w --times 0 \
-  --density-variable reference_density \
-  --reference-pressure 150 --reference-radius 6384608.410513142 \
-  --gravity 9.80665 --transfer-type both --support-radii 1000000
+Save the following as `era5.toml` in the checkout root. It requests both
+increment and LES transfers at two G support radii. All paths in a TOML file
+are relative to the **working directory**, not the file itself.
+
+```toml
+config_version = 1
+input = "era5_input_2deg.nc"
+output_dir = "era5_default"
+geometry = "spherical"
+fluid = "anelastic"
+vertical_coordinate_type = "p"
+vertical_coordinate = "pressure"
+levels = [200]
+vertical_velocity_type = "w"
+times = [0]
+density_variable = "reference_density"
+reference_pressure = 150
+reference_radius = 6384608.410513142
+gravity = 9.80665
+transfer_type = "both"
+support_radii = [2000000, 4000000]
 ```
 
-The supplied radius is the helper's printed 150 hPa anchor in metres. In this
-example the default `scale-reference` is G: the G support radius is 1000 km
-and the matched H support radius is 500 km. Support radius is not necessarily
-an equivalent Fourier wavelength. The calculation uses the full global input,
-including outside any selected output subdomain. It can require substantial
-memory and several minutes depending on the machine.
+Check the configuration, create a new output directory and run:
 
-Read the saved result:
+```bash
+lossett --config era5.toml --validate-config
+mkdir era5_default
+lossett --config era5.toml
+```
+
+Static validation does not open the input or check its grid or output path.
+Explicit command-line options override the TOML file. The supplied radius is
+the helper's printed 150 hPa anchor in metres. The default `scale-reference`
+is G, so these are G support radii of 2000 and 4000 km; matched H radii are
+1000 and 2000 km. Support radius is not necessarily an equivalent Fourier
+wavelength. The calculation uses the full global input. A warning
+about the maximum harmonic bandlimit is not a convergence test.
+
+## Inspect and plot both formulations
+
+The following plots both formulations and both scales on a shared colour
+scale:
 
 ```python
+import matplotlib.pyplot as plt
 import xarray as xr
 
 with xr.open_dataset("era5_default/transfer.nc") as ds:
     print(ds)
-    print(ds.transfer.sel(formulation="les", component="total").attrs)
     print(ds.attrs["resolved_config"])
+    maps = ds.transfer.sel(component="total").isel(time=0, level=0).load()
+
+formulations = ["increment", "les"]
+scales = maps.scale.values
+limit = float(abs(maps).max())
+fig, axes = plt.subplots(len(formulations), len(scales), figsize=(12, 7),
+                         squeeze=False, layout="constrained")
+for row, formulation in enumerate(formulations):
+    for col, scale in enumerate(scales):
+        image = maps.sel(formulation=formulation, scale=scale).plot(
+            ax=axes[row, col], x="longitude", y="latitude", cmap="RdBu_r",
+            vmin=-limit, vmax=limit, add_colorbar=False,
+        )
+        axes[row, col].set_title(f"{formulation.upper()}, G support {scale / 1000:g} km")
+fig.colorbar(image, ax=axes.ravel().tolist(), label="Transfer (m² s⁻³)", shrink=0.8)
+plt.show()
 ```
 
 `transfer` has time, level, scale, formulation, component, latitude and
@@ -77,7 +122,7 @@ longitude dimensions, with units of m² s⁻³. Positive transfer is downscale.
 Increment and LES are distinct local diagnostics; their components need not
 agree term by term. The default stores the total only.
 
-## Try some options
+## Try a regional decomposition
 
 This second calculation adds the decomposition, uses float64 output and
 selects a regional output window. `--subdomain` selects output origins, not
@@ -85,13 +130,7 @@ the filtering domain. The full global input is still required.
 
 ```bash
 mkdir era5_options
-lossett --input era5_input.nc --output-dir era5_options \
-  --geometry spherical --fluid anelastic \
-  --vertical-coordinate-type p --vertical-coordinate pressure \
-  --levels 200 --vertical-velocity-type w --times 0 \
-  --density-variable reference_density \
-  --reference-pressure 150 --reference-radius 6384608.410513142 \
-  --gravity 9.80665 --transfer-type both --support-radii 1000000 \
+lossett --config era5.toml --output-dir era5_options \
   --compute-decomposition --output-dtype float64 \
   --subdomain 30 70 230 330
 ```
@@ -100,8 +139,9 @@ These longitude bounds use the input's 0–360° convention: 230–330°E is
 130–30°W. The CLI currently requires increasing bounds and does not wrap a
 subdomain across the 0° meridian.
 
-Other supported options include `--atmosphere deep`, `--kernel-relationship
-same`, `--threads`, and TOML configuration. See the [CLI reference](cli.md)
-for their meanings and backend-specific limitations. Always check grid,
-spectral-bandwidth, filter-scale and vertical-stencil convergence for the
-application; one successful calculation does not establish accuracy.
+The [advanced tutorial](era5-advanced-tutorial.md) compares Boussinesq and
+anelastic fluids, shallow and deep atmospheres, and the four components.
+See the [CLI reference](cli.md) for all options and backend-specific
+limitations. Always check grid, spectral-bandwidth, filter-scale and
+vertical-stencil convergence; one successful calculation does not establish
+accuracy.

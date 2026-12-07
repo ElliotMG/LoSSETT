@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from tools.prepare_era5_tutorial import GRAVITY, RD, VARIABLES, prepare
+from tools.prepare_era5_tutorial import GRAVITY, RD, VARIABLES, coarsen_for_tutorial, prepare
 
 
 @pytest.fixture
@@ -56,3 +56,16 @@ def test_prepare_era5_computes_float32_inputs_in_float64(snapshot):
     expected = -omega * RD * temperature * (1 + (1 / 0.62198 - 1) * humidity) / (15000 * GRAVITY)
     output = prepare(snapshot)
     np.testing.assert_allclose(output.w.values[0, 0, 100, 100], expected, rtol=0, atol=1e-14)
+
+
+def test_tutorial_coarsening_low_passes_before_sampling(snapshot):
+    prepared = prepare(snapshot)
+    lat = np.deg2rad(prepared.latitude.values)
+    lon = np.deg2rad(prepared.longitude.values)
+    prepared.w.values[:] += np.cos(lat[:, None])**100 * np.cos(100 * lon[None, :])
+    coarse = coarsen_for_tutorial(prepared)
+    assert coarse.sizes["latitude"] == 91 and coarse.sizes["longitude"] == 180
+    np.testing.assert_allclose(coarse.w, 1, atol=1e-12)
+    np.testing.assert_allclose(coarse.u, 0, atol=1e-12)
+    np.testing.assert_array_equal(coarse.reference_density, prepared.reference_density)
+    assert coarse.attrs["filter_stop_degree"] < 100

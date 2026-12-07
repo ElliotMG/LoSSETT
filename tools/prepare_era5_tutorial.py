@@ -9,7 +9,7 @@ import numpy as np
 import xarray as xr
 
 from tools.benchmark_real_fields import standard_atmosphere
-from tools.preprocess_benchmark_fields import _regularize_poles
+from tools.preprocess_benchmark_fields import _regularize_poles, filter_shell
 
 
 STORE = "https://storage.googleapis.com/gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3"
@@ -87,11 +87,32 @@ def prepare(selected):
     )
 
 
+def coarsen_for_tutorial(prepared):
+    """Low-pass and resample the prepared 0.25-degree field to 2 degrees."""
+    coarse = prepared.isel(latitude=slice(None, None, 8), longitude=slice(None, None, 8)).copy(deep=True)
+    target = {"tutorial": (coarse.latitude.values, coarse.longitude.values)}
+    for level in range(prepared.sizes["pressure"]):
+        source = prepared.isel(time=0, pressure=level)
+        filtered, limits, _ = filter_shell(
+            *(source[name].values for name in ("u", "v", "w")),
+            source.latitude.values, source.longitude.values, target,
+        )
+        for name, value in zip(("u", "v", "w"), filtered["tutorial"]):
+            coarse[name].values[0, level] = value
+    coarse.attrs.update({
+        "horizontal_grid_preparation": "2-degree grid; spherical-harmonic cosine taper before resampling",
+        "filter_pass_degree": limits["tutorial"][0],
+        "filter_stop_degree": limits["tutorial"][1],
+    })
+    return coarse
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--time", default="2020-09-01T00:00:00", help="exact UTC hour in ARCO-ERA5")
     parser.add_argument("--output", type=Path, required=True, help="new NetCDF input file")
     parser.add_argument("--raw-input", type=Path, help="reuse a previously saved ARCO-ERA5 subset")
+    parser.add_argument("--coarsen", action="store_true", help="low-pass and resample to a 2-degree grid")
     args = parser.parse_args()
     timestamp = np.datetime64(args.time, "ns")
     if np.isnat(timestamp):
@@ -108,6 +129,8 @@ def main():
                 raise ValueError("cached data do not match the requested time")
             selected = source[list(VARIABLES)].sel(level=LEVELS).load()
     prepared = prepare(selected)
+    if args.coarsen:
+        prepared = coarsen_for_tutorial(prepared)
     prepared.to_netcdf(args.output, mode="x")
     print(f"Prepared {args.output}; negative humidity values clipped: "
           f"{prepared.attrs['negative_humidity_count']}; "
