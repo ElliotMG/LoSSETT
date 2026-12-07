@@ -299,7 +299,7 @@ def group_increment_grid(
     ``pair_backend="numba"`` uses compiled pairwise accumulation.
     ``normalization="row"`` divides each origin's moments by its raw kernel mass;
     the returned mass and its quadrature-tolerance check remain unmodified.
-    The optional decomposition currently requires the NumPy pair backend.
+    The Numba backend also supports the optional decomposition.
     """
     directions = np.asarray(directions, dtype=float)
     if directions.ndim < 2 or directions.shape[-1] != 3:
@@ -318,12 +318,11 @@ def group_increment_grid(
         raise ValueError("grid input shapes do not match")
     if pair_backend not in ("numpy", "numba"):
         raise ValueError("pair_backend must be 'numpy' or 'numba'")
-    if decomposition and pair_backend != "numpy":
-        raise ValueError("decomposition requires pair_backend='numpy'")
     accumulate_group_pairs = None
+    accumulate_fused = None
     if pair_backend == "numba":
         try:
-            from lossett.calc._group_numba import accumulate_group_pairs
+            from lossett.calc._group_numba import accumulate_fused, accumulate_group_pairs
         except ModuleNotFoundError as exc:
             if exc.name != "numba":
                 raise
@@ -419,7 +418,10 @@ def group_increment_grid(
                     moments = heat_fiber_moments(mu, 2 * heat_time, tolerance=fiber_tolerance)
                 else:
                     moments = mollifier_fiber_moments(mu, mollifier_scale, tolerance=fiber_tolerance)
-            raw = accumulate_group_pairs(
+            accumulator = accumulate_fused if decomposition else accumulate_group_pairs
+            if accumulator is None:
+                raise RuntimeError("the numba accumulator was not initialized")
+            raw = accumulator(
                 directions[i], velocity[i], directions, velocity, grad, gradw, weights,
                 *moments, 1 / radius if atmosphere == "deep" else 0., indices,
             )
@@ -427,6 +429,11 @@ def group_increment_grid(
                 "horizontal": raw[0], "structure": raw[1], "vertical_flux": raw[2],
                 "mixed_moment": np.array(raw[3:6]), "kernel_mass": raw[6],
             }
+            if decomposition:
+                result.update(horizontal_isotropic=raw[7], horizontal_deviatoric=raw[7],
+                              horizontal_mixed=raw[8], structure_horizontal=raw[9],
+                              structure_vertical=raw[10], vertical_flux_normal=raw[11],
+                              vertical_flux_mixed=raw[12])
         else:
             y = directions if indices is None else directions[indices]
             uy = velocity if indices is None else velocity[indices]

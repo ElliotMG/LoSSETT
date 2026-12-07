@@ -66,7 +66,8 @@ def main():
                         **metrics, "output": str(output), "log": str(log_path)})
     if file_hash(source) != source_hash:
         raise RuntimeError("input changed during the pairwise benchmark")
-    files = [ROOT / "experiments/group_filter/benchmark_pairwise_map.py", Path(__file__)]
+    files = [ROOT / "experiments/group_filter/benchmark_pairwise_map.py", Path(__file__),
+             ROOT / "src/lossett/calc/_group_numba.py"]
     files.extend(sorted((ROOT / "experiments/group_filter/pairwise_pilot").glob("*.py")))
     summary = {
         "input": str(source), "input_sha256": source_hash, "support_km": args.support_km,

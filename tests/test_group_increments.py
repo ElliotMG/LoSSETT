@@ -339,7 +339,8 @@ def test_compact_support_reports_empty_selection():
     ],
 )
 @pytest.mark.parametrize("normalization", ["none", "row"])
-def test_numba_pair_backend_matches_numpy(kernel, cache, compact, atmosphere, normalization):
+@pytest.mark.parametrize("decomposition", [False, True])
+def test_numba_pair_backend_matches_numpy(kernel, cache, compact, atmosphere, normalization, decomposition):
     pytest.importorskip("numba")
     lat, lon = np.meshgrid(np.linspace(-np.pi / 2, np.pi / 2, 5), 0.37 + np.arange(8) * np.pi / 4, indexing="ij")
     points = np.stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)), axis=-1)
@@ -350,7 +351,7 @@ def test_numba_pair_backend_matches_numpy(kernel, cache, compact, atmosphere, no
     weights = np.full(lat.shape, 4 * np.pi / lat.size)
     args = (points, velocity, grad, gradw, weights)
     options = dict(radius=2., quadrature_tolerance=5., atmosphere=atmosphere, normalization=normalization,
-                   cache_longitude_moments=cache, compact_support=compact, **kernel)
+                   cache_longitude_moments=cache, compact_support=compact, decomposition=decomposition, **kernel)
     expected = group_increment_grid(*args, **options)
     actual = group_increment_grid(*args, pair_backend="numba", **options)
     for key in expected:
@@ -670,8 +671,10 @@ def test_grid_decomposition_respects_normalization_and_backend():
         raw["horizontal_isotropic"] + raw["horizontal_deviatoric"] + raw["horizontal_mixed"],
         raw["horizontal"], atol=1e-14,
     )
-    with pytest.raises(ValueError, match="decomposition requires"):
-        group_increment_grid(*args, **options, pair_backend="numba")
+    pytest.importorskip("numba")
+    compiled = group_increment_grid(*args, **options, pair_backend="numba")
+    for key in raw:
+        np.testing.assert_allclose(compiled[key], raw[key], rtol=2e-11, atol=2e-11)
 
 
 def test_vertical_height_pressure_and_options():
