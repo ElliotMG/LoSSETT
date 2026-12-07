@@ -106,7 +106,8 @@ def write_transfer_dataset(dataset, path):
                 if name not in dataset:
                     continue
                 sizes = dataset[name].sizes
-                chunks = tuple(min(sizes[dim], 128 if dim == "latitude" else 256 if dim == "longitude" else 1)
+                chunks = tuple(min(sizes[dim], 128 if dim in ("latitude", "x")
+                                   else 256 if dim in ("longitude", "y") else 1)
                                for dim in dataset[name].dims)
                 encoding[name] = {"zlib": True, "complevel": 4, "chunksizes": chunks}
             dataset.to_netcdf(path, mode="w", engine="netcdf4", encoding=encoding)
@@ -115,8 +116,9 @@ def write_transfer_dataset(dataset, path):
             if not succeeded:
                 path.unlink()
     elif path.suffix == ".zarr":
-        dataset.chunk({"latitude": min(128, dataset.sizes["latitude"]),
-                       "longitude": min(256, dataset.sizes["longitude"])}).to_zarr(
-                           path, mode="w-", zarr_format=2)
+        chunks = {name: min(limit, dataset.sizes[name])
+                  for name, limit in (("latitude", 128), ("longitude", 256), ("x", 128), ("y", 256))
+                  if name in dataset.sizes}
+        dataset.chunk(chunks).to_zarr(path, mode="w-", zarr_format=2)
     else:
         raise ValueError("output must end in .nc or .zarr")

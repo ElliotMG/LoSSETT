@@ -33,7 +33,7 @@ They should not be treated as interchangeable command-line backends:
 
 | Workflow | Interface and output | Status |
 | --- | --- | --- |
-| [Unified CLI](docs/cli.md) | `lossett` or `python -m lossett.cli`, with CLI options or a TOML configuration. | Initial spherical-harmonic workflow; other backends and some options are not yet connected. |
+| [Unified CLI](docs/cli.md) | `lossett` or `python -m lossett.cli`, with CLI options or a TOML configuration. | Spherical harmonic and periodic Cartesian FFT workflows; other backends and some options are not yet connected. |
 | [Group increments](docs/spherical.md#single-shell-zarr-workflow) | `python -m lossett.calc.compute_group_increments` writes shell and vertical-reconstruction Zarr stores. | Pairwise reference; expensive at large grids. |
 | [Group LES](docs/spherical.md#reference-so3-increment-calculation) | `python -m lossett.calc.compute_group_les` writes LES transfer, components and orientation factors. | Separate all-pairs reference workflow, not an increment backend. |
 | [Harmonic increment and LES](docs/harmonic.md) | Packaged numerical functions and a three-pressure-level CLI; experimental scripts also benchmark paired maps. | Requires the `harmonic` extra; numerical convergence must be checked. |

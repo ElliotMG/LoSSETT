@@ -150,11 +150,22 @@ def _parse_arguments(argv=None):
 
 
 def _check_supported(args):
-    if args.geometry != "spherical" or args.backend not in ("auto", "harmonic"):
-        raise NotImplementedError("the unified CLI currently supports only the spherical harmonic backend")
-    boundary = args.boundary or "global-sphere"
-    if boundary != "global-sphere":
-        raise NotImplementedError("the spherical harmonic backend requires global-sphere boundaries")
+    if args.geometry == "spherical":
+        if args.backend not in ("auto", "harmonic"):
+            raise NotImplementedError("the unified spherical CLI currently supports only the harmonic backend")
+        if (args.boundary or "global-sphere") != "global-sphere":
+            raise NotImplementedError("the spherical harmonic backend requires global-sphere boundaries")
+    else:
+        if args.backend not in ("auto", "fft"):
+            raise NotImplementedError("the unified Cartesian CLI currently supports only the FFT backend")
+        if (args.boundary or "periodic") != "periodic":
+            raise NotImplementedError("the Cartesian FFT backend requires periodic boundaries")
+        if args.atmosphere != "shallow":
+            raise NotImplementedError("deep atmosphere is not applicable to the Cartesian FFT backend")
+        if args.vertical_coordinate_type != "z":
+            raise NotImplementedError("the Cartesian FFT backend currently requires height coordinates")
+        if args.lmax is not None or args.threads != 1:
+            raise ValueError("lmax and transform threads are not supported by the Cartesian FFT backend")
     for selected, supported, message in (
         (args.vertical_coordinate_type, ("z", "p"), "theta coordinates"),
         (args.vertical_velocity_type, ("w",), "pressure velocity"),
@@ -296,7 +307,7 @@ def _vertical_reference(ds, args):
     if args.vertical_coordinate_type == "z":
         if args.reference_pressure is not None or args.reference_radius is not None:
             raise ValueError("reference pressure and radius apply only to pressure coordinates")
-        radii = args.base_radius + physical
+        radii = args.base_radius + physical if args.geometry == "spherical" else None
     else:
         if args.reference_pressure is None or args.reference_radius is None:
             raise ValueError("pressure coordinates require --reference-pressure and --reference-radius")
@@ -310,7 +321,7 @@ def _vertical_reference(ds, args):
         radii[:anchor + 1] = hydrostatic_radius(
             physical[anchor::-1], rho[anchor::-1], args.gravity, args.reference_radius
         )[::-1] if anchor > 0 else [args.reference_radius]
-    if np.any(radii <= 0):
+    if radii is not None and np.any(radii <= 0):
         raise ValueError("reference radii must be positive")
     return values, physical, rho, radii, unit
 
@@ -352,14 +363,7 @@ def _software_metadata():
     return package_version, revision, state
 
 
-def _calculate(ds, args):
-    import ducc0
-
-    from lossett.calc.harmonic_increment_filter import calculate_increment
-    from lossett.calc.harmonic_les_filter import calculate_les
-
-    xname = args.x_coordinate or "latitude"
-    yname = args.y_coordinate or "longitude"
+def _velocity_inputs(ds, args, xname, yname):
     vname = args.vertical_velocity_variable or "w"
     dims = (args.time_coordinate, args.vertical_coordinate, xname, yname)
     if len(set(dims)) != 4:
@@ -373,6 +377,18 @@ def _calculate(ds, args):
         if unit and unit not in {"m/s", "ms-1", "ms^-1", "ms**-1", "ms**(-1)", "m.s-1"}:
             raise ValueError(f"{name} must be a velocity in m/s")
         arrays.append(variable.transpose(*dims))
+    return dims, arrays, vname
+
+
+def _calculate(ds, args):
+    import ducc0
+
+    from lossett.calc.harmonic_increment_filter import calculate_increment
+    from lossett.calc.harmonic_les_filter import calculate_les
+
+    xname = args.x_coordinate or "latitude"
+    yname = args.y_coordinate or "longitude"
+    dims, arrays, vname = _velocity_inputs(ds, args, xname, yname)
     lat, lon = (np.asarray(ds[name].values, dtype=float) for name in (xname, yname))
     if lat.ndim != 1 or lon.ndim != 1 or len(lat) < 3 or len(lon) < 4:
         raise ValueError("horizontal coordinates must be one-dimensional global grids")
@@ -510,6 +526,155 @@ def _calculate(ds, args):
     return out
 
 
+def _calculate_cartesian(ds, args):
+    from lossett.calc.cartesian_filter import (
+        filter_horizontal, increment_transfer_decomposition, les_transfer_decomposition,
+        matched_kernel, mollifier_kernel,
+    )
+
+    xname, yname = args.x_coordinate or "x", args.y_coordinate or "y"
+    dims, arrays, vname = _velocity_inputs(ds, args, xname, yname)
+    coordinates = []
+    spacing = []
+    for name in (xname, yname):
+        coordinate = ds[name]
+        values = np.asarray(coordinate.values, dtype=float)
+        if coordinate.dims != (name,) or len(values) < 3 or not np.isfinite(values).all():
+            raise ValueError(f"{name} must be a finite one-dimensional coordinate with at least three points")
+        units = str(coordinate.attrs.get("units", "")).strip().lower()
+        if units and units not in {"m", "meter", "meters", "metre", "metres"}:
+            raise ValueError(f"{name} must be in metres")
+        delta = np.diff(values)
+        if delta[0] <= 0 or not np.allclose(delta, delta[0], rtol=1e-8, atol=abs(delta[0]) * 1e-10):
+            raise ValueError(f"{name} must be uniformly spaced and increasing")
+        coordinates.append(values)
+        spacing.append(float(delta[0]))
+    x, y = coordinates
+    time_indices = _time_indices(ds, args)
+    levels, coord, rho, _, unit = _vertical_reference(ds, args)
+    stencils = _stencils(levels, args)
+    raw_scales = np.asarray(args.support_radii or args.representative_lengths, dtype=float)
+    supports = raw_scales if args.support_radii is not None else raw_scales / args.representative_factor
+    scale_reference = args.scale_reference or ("h" if args.transfer_type == "les" else "g")
+    formulations = ("increment", "les") if args.transfer_type == "both" else (args.transfer_type,)
+    components = ("total", "horizontal_isotropic", "horizontal_deviatoric", "vertical_normal", "mixed")
+    shape = (len(time_indices), len(stencils), len(supports), len(formulations),
+             len(components) if args.compute_decomposition else 1, len(x), len(y))
+    data = np.empty(shape, dtype=float)
+    kernels = []
+    for support in supports:
+        h_radius = support / 2 if scale_reference == "g" else support
+        if 2 * h_radius >= min(len(x) * spacing[0], len(y) * spacing[1]) / 2:
+            raise ValueError("G support must be smaller than half each periodic domain length")
+        if 4 * h_radius / max(spacing) < 10:
+            warnings.warn("G support diameter is below 10 grid spacings; convergence is not guaranteed",
+                          UserWarning, stacklevel=2)
+        h_kernel = mollifier_kernel((len(x), len(y)), spacing, h_radius)
+        kernels.append((h_kernel, matched_kernel(h_kernel)))
+    waves = []
+    for n, step in zip((len(x), len(y)), spacing):
+        wave = 2 * np.pi * np.fft.fftfreq(n, d=step)
+        if n % 2 == 0:
+            wave[n // 2] = 0
+        waves.append(wave)
+    for ti, time_index in enumerate(time_indices):
+        for zi, stencil in enumerate(stencils):
+            fields = np.stack([
+                np.asarray(array.isel({dims[0]: time_index, dims[1]: stencil}).values, dtype=float)
+                for array in arrays
+            ], axis=-1)
+            if not np.isfinite(fields).all():
+                raise ValueError("velocity fields must be finite")
+            velocity = fields[1]
+            transform = np.fft.fft2(velocity, axes=(0, 1))
+            gradient = np.empty(velocity.shape + (3,))
+            gradient[..., 0] = np.fft.ifft2(1j * waves[0][:, None, None] * transform, axes=(0, 1)).real
+            gradient[..., 1] = np.fft.ifft2(1j * waves[1][None, :, None] * transform, axes=(0, 1)).real
+            gradient[..., 2] = np.gradient(fields, coord[stencil], axis=0, edge_order=2)[1]
+            density_log_gradient = (np.gradient(np.log(rho[stencil]), coord[stencil], edge_order=2)[1]
+                                    if args.fluid == "anelastic" else 0.)
+            for si, (h_kernel, g_kernel) in enumerate(kernels):
+                for fi, formulation in enumerate(formulations):
+                    if formulation == "increment":
+                        parts = increment_transfer_decomposition(
+                            velocity, gradient, g_kernel, density_log_gradient=density_log_gradient)
+                    else:
+                        mean = filter_horizontal(velocity, h_kernel)
+                        stress = filter_horizontal(velocity[..., :, None] * velocity[..., None, :], h_kernel)
+                        stress -= mean[..., :, None] * mean[..., None, :]
+                        parts = les_transfer_decomposition(stress, filter_horizontal(gradient, h_kernel))
+                    ordered = [parts[name] for name in components[1:]]
+                    values = [sum(ordered), *ordered] if args.compute_decomposition else [sum(ordered)]
+                    data[ti, zi, si, fi] = np.stack(values)
+    cast = data.astype(args.output_dtype)
+    if not np.isfinite(cast).all():
+        raise ArithmeticError("output dtype cannot represent all calculated transfers")
+    package_version, revision, state = _software_metadata()
+    resolved = vars(args).copy()
+    resolved.pop("validate_config")
+    resolved.update(
+        config=str(Path(args.config).resolve()) if args.config else None,
+        input=str(Path(args.input).resolve()), output_dir=str(Path(args.output_dir).resolve()),
+        backend="fft", boundary="periodic", x_coordinate=xname, y_coordinate=yname,
+        vertical_velocity_variable=vname, vertical_unit=unit, scale_reference=scale_reference,
+        resolved_time_indices=time_indices,
+        resolved_stencil_coordinates=[[float(coord[i]) for i in stencil] for stencil in stencils],
+        resolved_stencil_coordinate_unit="m",
+    )
+    out = xr.Dataset(
+        {"transfer": (("time", "level", "scale", "formulation", "component", "x", "y"), cast),
+         "stencil_coordinate": (("level", "stencil"), np.array([coord[s] for s in stencils])),
+         "g_support_radius": ("scale", supports * (1 if scale_reference == "g" else 2)),
+         "h_support_radius": ("scale", supports * (0.5 if scale_reference == "g" else 1)),
+         "representative_length": ("scale", supports * args.representative_factor)},
+        coords={"time": ds[args.time_coordinate].values[time_indices], "level": coord[[s[1] for s in stencils]],
+                "scale": supports, "stencil": [0, 1, 2], "formulation": list(formulations),
+                "component": list(components if args.compute_decomposition else components[:1]), "x": x, "y": y},
+        attrs={"Conventions": "CF-1.10", "output_schema": "lossett_unified_transfer_v1",
+               "geometry": "cartesian", "fluid": args.fluid, "atmosphere": "shallow",
+               "backend": "fft", "boundary": "periodic", "vertical_coordinate_type": "z",
+               "vertical_coordinate_name": dims[1], "vertical_velocity_type": args.vertical_velocity_type,
+               "gravity_m_s-2": args.gravity, "kernel": args.kernel, "kernel_relationship": args.kernel_relationship,
+               "increment_position": args.increment_position, "scale_reference": scale_reference,
+               "scale_input_type": "support_radius" if args.support_radii is not None else "representative_length",
+               "representative_length_definition": "input-reference support radius times representative_factor",
+               "representative_factor": args.representative_factor,
+               "normalization": "unit discrete mass", "horizontal_derivatives": "periodic FFT; Nyquist derivative zero",
+               "vertical_derivatives": "three-point velocity and log-density stencil",
+               "component_comparison": "increment and LES components are not generally termwise equivalent",
+               "surface_intersection": "not checked; not implemented",
+               "time_selection_format": args.time_coord_sel_format, "input_time_indices": ", ".join(map(str, time_indices)),
+               "sign_convention": "positive transfer is downscale", "velocity_source": str(Path(args.input).resolve()),
+               "input_history": str(ds.attrs.get("history", "unknown")),
+               "prefilter_history": args.prefilter_history or str(ds.attrs.get("prefilter_history", "unknown")),
+               "collocation_history": args.collocation_history or str(ds.attrs.get("collocation_history", "unknown")),
+               "software_version": package_version, "software_revision": revision, "software_worktree": state,
+               "input_variable_names": ", ".join((args.u_variable, args.v_variable, vname)),
+               "input_horizontal_coordinate_names": ", ".join((xname, yname)),
+               "input_vertical_unit": unit, "resolved_config": json.dumps(resolved, sort_keys=True, allow_nan=False),
+               "limitations": "periodic discrete convolution; nonlinear products are not dealiased; convergence is not guaranteed"},
+    )
+    if rho is not None:
+        out["reference_density"] = (("level", "stencil"), np.array([rho[s] for s in stencils]))
+        out.reference_density.attrs["units"] = "kg m-3"
+    out.transfer.attrs.update(units="m2 s-3", long_name="local kinetic-energy transfer")
+    out.level.attrs.update(units="m", standard_name="height", positive="up")
+    for name in ("stencil_coordinate", "scale", "g_support_radius", "h_support_radius",
+                 "representative_length", "x", "y"):
+        out[name].attrs["units"] = "m"
+    if args.subdomain is not None:
+        xmin, xmax, ymin, ymax = args.subdomain
+        if not (xmin <= xmax and ymin <= ymax):
+            raise ValueError("subdomain bounds must be increasing")
+        xi = np.flatnonzero((x >= xmin) & (x <= xmax))
+        yi = np.flatnonzero((y >= ymin) & (y <= ymax))
+        if not len(xi) or not len(yi):
+            raise ValueError("subdomain selects no output origins")
+        out = out.isel(x=xi, y=yi)
+        out.attrs["subdomain"] = ", ".join(str(value) for value in args.subdomain)
+    return out
+
+
 def main(argv=None):
     from lossett.calc.transfer_output import write_transfer_dataset
 
@@ -524,7 +689,7 @@ def main(argv=None):
     if not output.parent.is_dir():
         raise ValueError(f"output directory does not exist: {output.parent}")
     with (xr.open_zarr(args.input) if str(args.input).endswith(".zarr") else xr.open_dataset(args.input)) as ds:
-        result = _calculate(ds, args)
+        result = _calculate(ds, args) if args.geometry == "spherical" else _calculate_cartesian(ds, args)
     write_transfer_dataset(result, output)
 
 

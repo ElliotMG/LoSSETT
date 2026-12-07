@@ -1,7 +1,7 @@
 # Unified command-line interface
 
-The unified interface is under development. The currently implemented path is
-the global spherical-harmonic backend with geometric vertical velocity,
+The unified interface is under development. The implemented paths are
+the global spherical-harmonic backend and periodic Cartesian FFT backend, with geometric vertical velocity,
 endpoint increments, a standard mollifier H and matched G = H * H. The
 interface accepts planned choices for other backends, kernels, boundaries,
 surface-intersection handling, horizontal-only diagnostics, pressure velocity,
@@ -24,13 +24,25 @@ python -m lossett.cli \
 
 The output directory must already exist. The command creates `transfer.nc`
 or `transfer.zarr` there and never overwrites an existing output. Inputs must
-already be collocated, in m/s, and on a uniform, pole-inclusive, south-to-north
-latitude grid with periodic longitude and no duplicate endpoint. Filtering
+already be collocated and in m/s. Spherical input requires a uniform, pole-inclusive, south-to-north
+latitude grid with periodic longitude and no duplicate endpoint. Cartesian input requires uniformly
+spaced, increasing periodic x and y coordinates in metres, without duplicate endpoints. Filtering
 uses the whole input domain, even if a subdomain of output origins is selected.
 Pressure-coordinate input requires reference density and an explicitly anchored
-hydrostatic pressure-radius profile. The spectral sampling and bandwidth must
+hydrostatic pressure-radius profile; Cartesian pressure coordinates are not yet supported.
+The spectral sampling and bandwidth must
 be checked for convergence; choosing the maximum grid bandlimit is not an
 accuracy guarantee. All requested maps are currently held in memory.
+
+The Cartesian FFT path accepts height-coordinate Boussinesq and anelastic
+inputs. It uses a discretely normalized sampled mollifier H and its periodic
+discrete convolution G = H * H. G's nominal support must be smaller than half
+each periodic domain length. Derivatives are horizontal FFT derivatives with
+zero Nyquist derivative and three-point vertical derivatives of velocity and
+log density; nonlinear products are not dealiased. Validate grid, kernel and
+vertical convergence for the application. Cartesian outputs use `x` and `y`
+dimensions and record the original coordinate names in metadata. `--lmax` and
+`--threads` other than 1 are not supported on this path.
 
 ## TOML configuration
 
@@ -93,30 +105,30 @@ not the older harmonic-specific CLI.
 | `--input` | Required | Input NetCDF file or `.zarr` store. |
 | `--output-dir` | Required | Existing output directory. |
 | `--output-format` | `netcdf` | `netcdf` or `zarr`. |
-| `--geometry` | Required | `spherical` or `cartesian`; only spherical is implemented. |
+| `--geometry` | Required | `spherical` or `cartesian`. |
 | `--fluid` | Required | `boussinesq` or `anelastic`. Anelastic requires a reference density profile. |
-| `--atmosphere` | `shallow` | `shallow` or `deep`; shallow uses the base radius for the horizontal metric and omits the deep-atmosphere curvature terms. |
+| `--atmosphere` | `shallow` | `shallow` or `deep`; spherical shallow uses the base radius for the horizontal metric and omits the deep-atmosphere curvature terms. Cartesian supports only shallow. |
 | `--base-radius` | 6371000 | Base spherical radius in metres. Height is measured from this sphere. |
-| `--vertical-coordinate-type` | Required | `z`, `p`, or planned `theta`. |
+| `--vertical-coordinate-type` | Required | `z`, `p`, or planned `theta`; Cartesian currently requires `z`. |
 | `--vertical-coordinate` | Required | Input vertical coordinate and dimension name. |
 | `--vertical-unit` | Input metadata | `m`, `Pa` or `hPa`, as appropriate; required when input units are missing and must agree when present. |
 | `--levels` | Required | One or more exact input coordinate values at which output is requested, in input units. |
 | `--stencil` | Automatic | Three exact input level values in input order, with the output level in the middle; currently supported for a single output level. By default the immediate neighbours are used, so endpoints are rejected. |
 | `--gravity` | 9.81 | Positive gravitational acceleration in m s-2. |
 | `--vertical-velocity-type` | Required | `w` or planned `omega`; only geometric velocity `w` is implemented. |
-| `--x-coordinate` | `latitude` | First horizontal coordinate name for spherical geometry. |
-| `--y-coordinate` | `longitude` | Second horizontal coordinate name for spherical geometry. |
-| `--u-variable` | `u` | Eastward velocity variable name. |
-| `--v-variable` | `v` | Northward velocity variable name. |
+| `--x-coordinate` | `latitude` (spherical), `x` (Cartesian) | First horizontal coordinate name. |
+| `--y-coordinate` | `longitude` (spherical), `y` (Cartesian) | Second horizontal coordinate name. |
+| `--u-variable` | `u` | Eastward or x velocity variable name. |
+| `--v-variable` | `v` | Northward or y velocity variable name. |
 | `--vertical-velocity-variable` | `w` | Geometric vertical velocity variable name. |
 | `--time-coordinate` | `time` | Time coordinate and dimension name; it must decode as datetime64. |
 | `--times` | Required | One or more unique time indices or exact datetimes, according to `--time-coord-sel-format`. |
 | `--time-coord-sel-format` | `index` | `index` or `datetime`. Datetimes must match exactly; timezone-aware inputs are interpreted in UTC. |
-| `--subdomain` | Whole input domain | Four bounds `latitude_min latitude_max longitude_min longitude_max` in input degrees; selects output origins only. |
-| `--boundary` | `global-sphere` | `global-sphere`, `periodic`, or planned `limited-area`; only `global-sphere` is implemented. |
+| `--subdomain` | Whole input domain | Four bounds `x_min x_max y_min y_max` in input coordinate units; selects output origins only. |
+| `--boundary` | `global-sphere` (spherical), `periodic` (Cartesian) | The planned `limited-area` option is not implemented. |
 | `--surface-intersection` | `not-implemented` | No surface-intersection check is performed; `error`, `mask` and `truncate` are reserved but not implemented. |
 | `--horizontal-only` | Off | Planned `horizontal-derivatives` and `horizontal-velocity` diagnostics; neither is implemented. |
-| `--backend` | `auto` | `auto`, `harmonic`, `fft` or `pairwise`; spherical `auto` currently selects `harmonic`. The other backends are not yet connected. |
+| `--backend` | `auto` | Spherical `auto` selects `harmonic`; Cartesian `auto` selects `fft`. Spherical FFT and pairwise are not yet connected. |
 | `--transfer-type` | Required | `increment`, `les`, or `both`. |
 | `--compute-decomposition`, `--no-compute-decomposition` | Off | Include or omit the four components along with the total. |
 | `--output-dtype` | `float32` | Transfer storage type, `float32` or `float64`; computation remains float64. |
@@ -131,15 +143,16 @@ not the older harmonic-specific CLI.
 | `--density-variable` | None | Name of a one-dimensional reference-density variable in kg m-3, mutually exclusive with `--reference-density`. |
 | `--reference-pressure` | None | Input pressure-coordinate value at which `--reference-radius` is specified; required for pressure input. |
 | `--reference-radius` | None | Radius in metres at `--reference-pressure`; required for pressure input. |
-| `--lmax` | Grid maximum | Input harmonic bandlimit; choose and validate explicitly when appropriate. |
-| `--threads` | `1` | Positive number of harmonic-transform threads. |
+| `--lmax` | Grid maximum | Spherical input harmonic bandlimit; choose and validate explicitly when appropriate. Not supported for Cartesian FFT. |
+| `--threads` | `1` | Positive number of harmonic-transform threads; Cartesian FFT currently requires 1. |
 | `--prefilter-history` | Input `prefilter_history` attribute or `unknown` | Description of upstream prefiltering. |
 | `--collocation-history` | Input `collocation_history` attribute or `unknown` | Description of upstream collocation. |
 | `--help` | N/A | Show CLI help. |
 
 For matched mollifiers, the nominal G support radius is twice the nominal H
-support radius, before spectral truncation. Spectral truncation can introduce
-tails outside either nominal radius. A support radius and a representative
+support radius, before spherical spectral truncation. Spherical spectral truncation can introduce
+tails outside either nominal radius. Cartesian supports describe the sampled,
+periodic discrete kernels. A support radius and a representative
 length are different quantities; the default factor of one is an explicit
 convention, not an assertion that the G radial-integrand peak is at half its
 support. Output includes both supports, the representative length, the factor

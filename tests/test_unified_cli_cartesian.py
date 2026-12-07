@@ -1,0 +1,132 @@
+import json
+
+import numpy as np
+import pytest
+import xarray as xr
+
+from lossett.calc.cartesian_filter import increment_moments, matched_kernel, mollifier_kernel
+from lossett.cli import main
+
+
+def _input(path):
+    x, y = np.meshgrid(np.arange(16.), np.arange(18.), indexing="ij")
+    a, b = 2 * np.pi * x / 16, 2 * np.pi * y / 18
+    velocity = np.stack((np.sin(a) * np.cos(b), np.cos(a) * np.sin(b), np.sin(a) + np.cos(b)), axis=-1)
+    vertical = np.stack((0.2 * np.cos(a), 0.1 * np.sin(b), 0.3 * np.sin(a + b)), axis=-1)
+    gradient = np.empty(velocity.shape + (3,))
+    gradient[..., 0] = np.stack((np.cos(a) * np.cos(b), -np.sin(a) * np.sin(b), np.cos(a)), axis=-1) * (2 * np.pi / 16)
+    gradient[..., 1] = np.stack((-np.sin(a) * np.sin(b), np.cos(a) * np.cos(b), -np.sin(b)), axis=-1) * (2 * np.pi / 18)
+    gradient[..., 2] = vertical
+    fields = np.stack([velocity + z * vertical for z in (-1., 0., 1.)])
+    ds = xr.Dataset(
+        {name: (("time", "height", "grid_x", "grid_y"), fields[None, ..., i])
+         for i, name in enumerate(("u", "v", "w"))},
+        coords={"time": np.array(["2020-01-01"], dtype="datetime64[ns]"),
+                "height": [-1., 0., 1.], "grid_x": np.arange(16.), "grid_y": np.arange(18.)},
+        attrs={"history": "collocated", "prefilter_history": "band-limited"},
+    )
+    for name in ("height", "grid_x", "grid_y"):
+        ds[name].attrs["units"] = "m"
+    ds.to_netcdf(path)
+    return velocity, gradient
+
+
+def _args(source, output):
+    return [
+        "--input", str(source), "--output-dir", str(output), "--geometry", "cartesian",
+        "--fluid", "boussinesq", "--vertical-coordinate-type", "z", "--vertical-coordinate", "height",
+        "--levels", "0", "--vertical-velocity-type", "w", "--times", "0",
+        "--x-coordinate", "grid_x", "--y-coordinate", "grid_y", "--transfer-type", "both",
+        "--support-radii", "4", "--compute-decomposition", "--output-dtype", "float64",
+    ]
+
+
+@pytest.mark.parametrize("fluid", ["boussinesq", "anelastic"])
+@pytest.mark.parametrize("output_format", ["netcdf", "zarr"])
+def test_cartesian_cli_matches_direct_periodic_sums(tmp_path, fluid, output_format):
+    source = tmp_path / "input.nc"
+    velocity, gradient = _input(source)
+    rho = np.exp(np.array([0.2, 0., -0.2]))
+    args = _args(source, tmp_path) + [
+        "--fluid", fluid, "--output-format", output_format, "--subdomain", "1", "12", "2", "16",
+    ]
+    if fluid == "anelastic":
+        args += ["--reference-density", *(str(value) for value in rho)]
+    with pytest.warns(UserWarning, match="support diameter"):
+        main(args)
+    path = tmp_path / ("transfer.nc" if output_format == "netcdf" else "transfer.zarr")
+    output = xr.open_dataset(path) if output_format == "netcdf" else xr.open_zarr(path)
+    with output as out:
+        assert out.attrs["geometry"] == "cartesian"
+        assert out.attrs["backend"] == "fft"
+        assert out.attrs["prefilter_history"] == "band-limited"
+        assert out.x.size == 12 and out.y.size == 15
+        assert json.loads(out.attrs["resolved_config"])["boundary"] == "periodic"
+        np.testing.assert_array_equal(out.g_support_radius, [4.])
+        np.testing.assert_array_equal(out.h_support_radius, [2.])
+        h_kernel = mollifier_kernel((16, 18), (1., 1.), 2.)
+        g_kernel = matched_kernel(h_kernel)
+        names = ["horizontal_isotropic", "horizontal_deviatoric", "vertical_normal", "mixed"]
+        for origin in ((1, 2), (12, 16)):
+            inc = increment_moments(velocity, gradient, origin, g_kernel,
+                                    density_log_gradient=-0.2 if fluid == "anelastic" else 0.,
+                                    decomposition=True)
+            shifted_u = np.roll(velocity, (-origin[0], -origin[1]), axis=(0, 1))
+            shifted_grad = np.roll(gradient, (-origin[0], -origin[1]), axis=(0, 1))
+            mean = np.einsum("xy,xyi->i", h_kernel, shifted_u)
+            stress = np.einsum("xy,xyi,xyj->ij", h_kernel, shifted_u, shifted_u) - np.outer(mean, mean)
+            grad_mean = np.einsum("xy,xyij->ij", h_kernel, shifted_grad)
+            expected_inc = [inc["transfer"], *(inc["decomposition"][name] for name in names)]
+            actual = out.transfer.sel(x=origin[0], y=origin[1]).values[0, 0, 0]
+            np.testing.assert_allclose(actual[0], expected_inc, rtol=0, atol=2e-15)
+            np.testing.assert_allclose(actual[1, 0], -np.sum(stress * grad_mean), rtol=0, atol=2e-15)
+            np.testing.assert_allclose(actual[:, 0], actual[:, 1:].sum(axis=-1), atol=2e-15)
+
+
+@pytest.mark.parametrize("options, message", [
+    (["--boundary", "global-sphere"], "periodic boundaries"),
+    (["--backend", "harmonic"], "only the FFT backend"),
+    (["--vertical-coordinate-type", "p"], "requires height coordinates"),
+    (["--atmosphere", "deep"], "not applicable"),
+    (["--lmax", "3"], "not supported"),
+])
+def test_cartesian_unsupported_options_are_rejected(tmp_path, options, message):
+    with pytest.raises((ValueError, NotImplementedError), match=message):
+        main(_args(tmp_path / "missing.nc", tmp_path) + options + ["--validate-config"])
+
+
+def test_cartesian_rejects_nonuniform_grid_and_wrapped_support(tmp_path):
+    source = tmp_path / "input.nc"
+    _input(source)
+    with pytest.raises(ValueError, match="half each periodic domain"):
+        main(_args(source, tmp_path) + ["--support-radii", "8"])
+    with xr.open_dataset(source) as opened:
+        ds = opened.load()
+    ds = ds.assign_coords(grid_x=np.arange(16.) ** 2)
+    ds.to_netcdf(source, mode="w")
+    with pytest.raises(ValueError, match="uniformly spaced"):
+        main(_args(source, tmp_path))
+
+
+def test_cartesian_les_defaults_and_representative_lengths(tmp_path):
+    source = tmp_path / "input.nc"
+    _input(source)
+    with xr.open_dataset(source) as opened:
+        ds = opened.load().rename({"grid_x": "x", "grid_y": "y"})
+    ds.to_netcdf(source, mode="w")
+    args = _args(source, tmp_path)
+    for option in ("--x-coordinate", "--y-coordinate"):
+        index = args.index(option)
+        del args[index:index + 2]
+    args[args.index("--transfer-type") + 1] = "les"
+    args[args.index("--support-radii")] = "--representative-lengths"
+    args.remove("--compute-decomposition")
+    with pytest.warns(UserWarning, match="support diameter"):
+        main(args + ["--representative-factor", "2"])
+    with xr.open_dataset(tmp_path / "transfer.nc") as out:
+        assert out.formulation.values.tolist() == ["les"]
+        assert out.component.values.tolist() == ["total"]
+        assert out.attrs["scale_reference"] == "h"
+        np.testing.assert_array_equal(out.h_support_radius, [2.])
+        np.testing.assert_array_equal(out.g_support_radius, [4.])
+        np.testing.assert_array_equal(out.representative_length, [4.])
