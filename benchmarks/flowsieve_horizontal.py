@@ -135,6 +135,13 @@ def compare(flow, lossett, latitude_limit):
     metrics["connection_adjusted_diagnostic"] = {
         "difference_rms": rms(raw + correction - lossett["horizontal_transfer"]),
         "connection_rms": rms(correction)}
+    pi_tot = field("Pi_tot") / rho
+    metrics["pi_tot"] = {"flowsieve_rms": rms(pi_tot),
+                         "lossett_rms": rms(lossett["horizontal_transfer"]),
+                         "difference_rms": rms(pi_tot - lossett["horizontal_transfer"])}
+    metrics["pi_tot_vs_pi_helm"] = {
+        "difference_rms": rms(pi_tot - raw),
+        "difference_after_helm_connection_adjustment_rms": rms(pi_tot - raw - correction)}
     return metrics
 
 

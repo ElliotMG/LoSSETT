@@ -155,6 +155,8 @@ def _check_supported(args):
             raise NotImplementedError("the unified spherical CLI currently supports only the harmonic backend")
         if (args.boundary or "global-sphere") != "global-sphere":
             raise NotImplementedError("the spherical harmonic backend requires global-sphere boundaries")
+        if args.kernel_relationship != "matched":
+            raise NotImplementedError("same-kernel filtering is not yet implemented for the spherical CLI")
     else:
         if args.backend not in ("auto", "fft"):
             raise NotImplementedError("the unified Cartesian CLI currently supports only the FFT backend")
@@ -172,7 +174,6 @@ def _check_supported(args):
         (args.surface_intersection, ("not-implemented",), "surface intersection handling"),
         (args.horizontal_only, (None,), "horizontal-only diagnostics"),
         (args.kernel, ("mollifier",), "this kernel"),
-        (args.kernel_relationship, ("matched",), "same-kernel filtering"),
         (args.increment_position, ("endpoint",), "midpoint increments"),
     ):
         if selected not in supported:
@@ -571,14 +572,16 @@ def _calculate_cartesian(ds, args):
     data = np.empty(shape, dtype=float)
     kernels = []
     for support in supports:
-        h_radius = support / 2 if scale_reference == "g" else support
-        if 2 * h_radius >= min(len(x) * spacing[0], len(y) * spacing[1]) / 2:
+        matched = args.kernel_relationship == "matched"
+        h_radius = support / 2 if matched and scale_reference == "g" else support
+        g_radius = 2 * h_radius if matched else h_radius
+        if g_radius >= min(len(x) * spacing[0], len(y) * spacing[1]) / 2:
             raise ValueError("G support must be smaller than half each periodic domain length")
-        if 4 * h_radius / max(spacing) < 10:
+        if 2 * g_radius / max(spacing) < 10:
             warnings.warn("G support diameter is below 10 grid spacings; convergence is not guaranteed",
                           UserWarning, stacklevel=2)
         h_kernel = mollifier_kernel((len(x), len(y)), spacing, h_radius)
-        kernels.append((h_kernel, matched_kernel(h_kernel)))
+        kernels.append((h_kernel, matched_kernel(h_kernel) if matched else h_kernel))
     waves = []
     for n, step in zip((len(x), len(y)), spacing):
         wave = 2 * np.pi * np.fft.fftfreq(n, d=step)
@@ -633,8 +636,10 @@ def _calculate_cartesian(ds, args):
     out = xr.Dataset(
         {"transfer": (("time", "level", "scale", "formulation", "component", "x", "y"), cast),
          "stencil_coordinate": (("level", "stencil"), np.array([coord[s] for s in stencils])),
-         "g_support_radius": ("scale", supports * (1 if scale_reference == "g" else 2)),
-         "h_support_radius": ("scale", supports * (0.5 if scale_reference == "g" else 1)),
+         "g_support_radius": ("scale", supports * (
+             2 if args.kernel_relationship == "matched" and scale_reference == "h" else 1)),
+         "h_support_radius": ("scale", supports * (
+             0.5 if args.kernel_relationship == "matched" and scale_reference == "g" else 1)),
          "representative_length": ("scale", supports * args.representative_factor)},
         coords={"time": ds[args.time_coordinate].values[time_indices], "level": coord[[s[1] for s in stencils]],
                 "scale": supports, "stencil": [0, 1, 2], "formulation": list(formulations),

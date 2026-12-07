@@ -132,6 +132,30 @@ def test_cartesian_les_defaults_and_representative_lengths(tmp_path):
         np.testing.assert_array_equal(out.representative_length, [4.])
 
 
+@pytest.mark.parametrize("scale_reference", ["g", "h"])
+def test_cartesian_same_kernel_uses_requested_radius_for_both_transfers(tmp_path, scale_reference):
+    source = tmp_path / "input.nc"
+    velocity, gradient = _input(source)
+    args = _args(source, tmp_path) + [
+        "--support-radii", "5", "--kernel-relationship", "same", "--scale-reference", scale_reference,
+    ]
+    with pytest.raises(ValueError, match="half each periodic domain"):
+        main(args + ["--support-radii", "8"])
+    main(args)
+    kernel = mollifier_kernel((16, 18), (1., 1.), 5.)
+    origin = (3, 5)
+    inc = increment_moments(velocity, gradient, origin, kernel, density_log_gradient=0.)
+    shifted_u = np.roll(velocity, (-origin[0], -origin[1]), axis=(0, 1))
+    shifted_grad = np.roll(gradient, (-origin[0], -origin[1]), axis=(0, 1))
+    mean = np.einsum("xy,xyi->i", kernel, shifted_u)
+    stress = np.einsum("xy,xyi,xyj->ij", kernel, shifted_u, shifted_u) - np.outer(mean, mean)
+    grad_mean = np.einsum("xy,xyij->ij", kernel, shifted_grad)
+    with xr.open_dataset(tmp_path / "transfer.nc") as out:
+        np.testing.assert_array_equal(out.g_support_radius, [5.])
+        np.testing.assert_array_equal(out.h_support_radius, [5.])
+        assert out.attrs["kernel_relationship"] == "same"
+        actual = out.transfer.sel(x=origin[0], y=origin[1]).values[0, 0, 0, :, 0]
+        np.testing.assert_allclose(actual, [inc["transfer"], -np.sum(stress * grad_mean)], atol=2e-15)
 @pytest.mark.parametrize("fluid", ["boussinesq", "anelastic"])
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("unit", ["Pa", "hPa"])

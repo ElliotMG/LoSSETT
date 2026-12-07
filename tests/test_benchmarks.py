@@ -23,7 +23,8 @@ def test_flow_comparison_keeps_connection_diagnostic_separate():
     lon = np.arange(4) * 90.
     shape = (1, 1, len(lat), len(lon))
     data = {"u_lon_tor": 0.5, "u_lon_pot": 1.5, "u_lat_tor": 1., "u_lat_pot": 2.,
-            "coarse_uu": 5., "coarse_uv": 7., "coarse_vv": 11., "Pi_Helm": 102.5}
+            "coarse_uu": 5., "coarse_uv": 7., "coarse_vv": 11., "Pi_Helm": 102.5,
+            "Pi_tot": 205.}
     flow = xr.Dataset(
         {name: (("time", "depth", "latitude", "longitude"), np.full(shape, value))
          for name, value in data.items()},
@@ -38,6 +39,9 @@ def test_flow_comparison_keeps_connection_diagnostic_separate():
     metrics = compare(flow, expected, 75.)
     assert metrics["horizontal_transfer"]["difference_rms"] > 0
     assert metrics["connection_adjusted_diagnostic"]["difference_rms"] == 0
+    assert metrics["pi_tot"]["flowsieve_rms"] == pytest.approx(0.2)
+    assert metrics["pi_tot"]["difference_rms"] > 0
+    assert metrics["pi_tot_vs_pi_helm"]["difference_rms"] == pytest.approx(0.1)
 
 
 def test_flow_preparation_preserves_projected_horizontal_field():

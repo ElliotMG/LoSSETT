@@ -133,6 +133,7 @@ def test_cli_rejects_missing_stencil_neighbours_and_bad_coordinate_units(tmp_pat
     (["--vertical-velocity-type", "omega"], "pressure velocity"),
     (["--increment-position", "midpoint"], "midpoint increments"),
     (["--kernel", "heat"], "kernel"),
+    (["--kernel-relationship", "same"], "same-kernel filtering"),
 ])
 def test_planned_options_fail_explicitly(tmp_path, options, message):
     args = _parser().parse_args(_arguments(tmp_path / "input.nc", tmp_path) + options)

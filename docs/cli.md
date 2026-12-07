@@ -2,7 +2,8 @@
 
 The unified interface is under development. The implemented paths are
 the global spherical-harmonic backend and periodic Cartesian FFT backend, with geometric vertical velocity,
-endpoint increments, a standard mollifier H and matched G = H * H. The
+endpoint increments, a standard mollifier H and matched G = H * H. Cartesian
+also supports the same kernel for G and H. The
 interface accepts planned choices for other backends, kernels, boundaries,
 surface-intersection handling, horizontal-only diagnostics, pressure velocity,
 potential-temperature levels and midpoint increments, but rejects them with
@@ -38,7 +39,10 @@ The Cartesian FFT path accepts height- or pressure-coordinate Boussinesq and
 anelastic inputs. Pressure surfaces are treated as flat reference-height
 surfaces; vertical derivatives use the hydrostatic reference relation
 `dp/dz = -rho_0*g`, without a pressure-radius anchor. It uses a discretely normalized sampled mollifier H and its periodic
-discrete convolution G = H * H. G's nominal support must be smaller than half
+discrete convolution G = H * H by default. With `--kernel-relationship same`,
+the same sampled kernel is used for G and H; their nominal support radii are
+equal. Matched and same-kernel transfers are different diagnostics and their
+increment and LES values should not be assumed equal. G's nominal support must be smaller than half
 each periodic domain length. Derivatives are horizontal FFT derivatives with
 zero Nyquist derivative and three-point vertical derivatives of velocity and
 log density; nonlinear products are not dealiased. Validate grid, kernel and
@@ -135,7 +139,7 @@ not the older harmonic-specific CLI.
 | `--compute-decomposition`, `--no-compute-decomposition` | Off | Include or omit the four components along with the total. |
 | `--output-dtype` | `float32` | Transfer storage type, `float32` or `float64`; computation remains float64. |
 | `--kernel` | `mollifier` | `mollifier`, or planned `heat` or `gaussian`. |
-| `--kernel-relationship` | `matched` | `matched` or planned `same`. Matched means G = H * H. |
+| `--kernel-relationship` | `matched` | `matched` means G = H * H; `same` means G = H and is currently supported only for Cartesian FFT. |
 | `--increment-position` | `endpoint` | `endpoint` or planned `midpoint`. |
 | `--support-radii` | Required unless representative lengths supplied | One or more distinct nominal support radii in metres. |
 | `--representative-lengths` | Required unless support radii supplied | One or more representative physical lengths in metres, mutually exclusive with support radii. |

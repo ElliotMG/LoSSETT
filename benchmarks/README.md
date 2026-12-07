@@ -189,8 +189,12 @@ discrete operators. FlowSieve's exact-pole rows are omitted. Potentials
 are generated harmonically by this benchmark; native FlowSieve projection
 is not timed.
 
-The report includes raw `Pi_Helm` and a separately calculated
-connection-adjusted diagnostic. The latter is not native FlowSieve output.
+The report includes native `Pi_tot` and `Pi_Helm`, their difference, and a
+separately calculated connection-adjusted `Pi_Helm` diagnostic. The latter
+is not native FlowSieve output. `Pi_tot` uses direct filtering of Cartesian
+velocity products, whereas `Pi_Helm` reconstructs them from filtered tensor
+potentials, so their differences include the filtering construction as well
+as gradient discretization.
 The external executable also calculates additional diagnostics and reads and
 writes files, so its process wall time and peak RSS are **not** an
 equivalent-work comparison with LoSSETT's timed compute stages. Both
