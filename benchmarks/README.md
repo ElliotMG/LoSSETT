@@ -4,6 +4,40 @@ Run these commands from the repository root in an environment with the
 `benchmark` extra installed. Use fresh output directories on a filesystem
 that supports NetCDF writes; large runs should use a batch allocation.
 
+## Local and spectral validation checks
+
+These are complementary, focused groups of existing tests, not replacements
+for the full test suite or real-field convergence studies. Run from the
+repository root with `pytest`, `scipy` and the `harmonic` extra installed.
+
+Local physical-space checks exercise Cartesian filtering and transfer
+components, manufactured spherical transfers, and an independent
+rotation-fiber identity:
+
+```bash
+PYTHONPATH=src:. python -m pytest -q \
+  tests/test_cartesian_filter.py \
+  tests/test_harmonic_manufactured_transfer.py \
+  tests/test_spherical_flux_identities.py
+```
+
+Spectral checks compare local filtering and fluxes with global spectral
+relations, including spherical radial transport, and check a fixed
+band-limited field on nested grids:
+
+```bash
+PYTHONPATH=src:. python -m pytest -q \
+  tests/test_filter_spectral_correspondence.py \
+  tests/test_spherical_spectral_flux.py \
+  tests/test_harmonic_fixed_field_convergence.py
+```
+
+The groups overlap conceptually: spherical manufactured tests also use
+harmonic calculations, and the spectral tests include local diagnostics.
+They do not establish convergence for arbitrary fields, grids or boundaries.
+The benchmark drivers below complement these small regression tests with
+explicit resolution, performance and real-field experiments.
+
 ## Coverage and remaining work
 
 | Area | Current coverage | Remaining work |
