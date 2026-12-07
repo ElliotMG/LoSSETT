@@ -18,7 +18,8 @@ dependencies = [
     "matplotlib",
     "dask[array]",
     "netCDF4",
-    "zarr"
+    "zarr",
+    "tomli>=2; python_version < '3.11'"
 ]
 packages = [
     { include = "lossett" },

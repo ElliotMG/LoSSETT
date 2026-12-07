@@ -33,16 +33,16 @@ They should not be treated as interchangeable command-line backends:
 
 | Workflow | Interface and output | Status |
 | --- | --- | --- |
+| [Unified CLI](docs/cli.md) | `lossett` or `python -m lossett.cli`, with CLI options or a TOML configuration. | Initial spherical-harmonic workflow; other backends and some options are not yet connected. |
 | [Group increments](docs/spherical.md#single-shell-zarr-workflow) | `python -m lossett.calc.compute_group_increments` writes shell and vertical-reconstruction Zarr stores. | Pairwise reference; expensive at large grids. |
 | [Group LES](docs/spherical.md#reference-so3-increment-calculation) | `python -m lossett.calc.compute_group_les` writes LES transfer, components and orientation factors. | Separate all-pairs reference workflow, not an increment backend. |
-| [Harmonic increment and LES](docs/benchmarks.md#real-field-pilot) | Experimental scripts under `experiments/group_filter` calculate and benchmark paired maps. | Requires the `benchmark` extra and a repository checkout; benchmark output is not the shell or paired-map schema. |
+| [Harmonic increment and LES](docs/harmonic.md) | Packaged numerical functions and a three-pressure-level CLI; experimental scripts also benchmark paired maps. | Requires the `harmonic` extra; numerical convergence must be checked. |
 | [Paired-map output](docs/spherical.md#paired-compact-transfer-output) | `paired_transfer_dataset` packages already computed maps; `write_transfer_dataset` writes NetCDF or Zarr. | Output API only; it does not calculate the fields or infer missing provenance. |
 | [Appendable output](docs/spherical.md#twelve-hour-appendable-transfer-pilot) | `create_paired_block` and `append_paired_block` write a multi-record NetCDF file. | Pilot schema with explicit completion flags and cooperative writer locking. |
 
 The reference and harmonic calculations differ in numerical operators and
-resolution requirements. Their output formats and metadata are not yet a
-single unified production interface. See the individual sections for input
-conventions and limitations.
+resolution requirements. The unified interface does not yet connect every
+backend. See the individual sections for input conventions and limitations.
 
 ## Core functionality
 

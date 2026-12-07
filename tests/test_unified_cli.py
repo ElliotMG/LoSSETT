@@ -1,8 +1,10 @@
+import json
+
 import numpy as np
 import pytest
 import xarray as xr
 
-from lossett.cli import _check_supported, _parser, main
+from lossett.cli import _check_supported, _parse_arguments, _parser, main
 from lossett.calc.harmonic_increment_filter import calculate_increment
 
 
@@ -109,6 +111,10 @@ def test_pressure_and_height_cli_agree_with_constant_reference_density(tmp_path)
         np.testing.assert_allclose(pres.reference_radius, [102.])
         np.testing.assert_allclose(pres.reference_density, [[10., 10., 10.]])
         assert pres.level.attrs["units"] == "Pa"
+        resolved = json.loads(pres.attrs["resolved_config"])
+        assert resolved["vertical_unit"] == "hPa"
+        assert resolved["resolved_stencil_coordinate_unit"] == "Pa"
+        assert resolved["resolved_stencil_coordinates"] == [[99900., 99800., 99700.]]
 
 
 def test_cli_rejects_missing_stencil_neighbours_and_bad_coordinate_units(tmp_path):
@@ -132,3 +138,135 @@ def test_planned_options_fail_explicitly(tmp_path, options, message):
     args = _parser().parse_args(_arguments(tmp_path / "input.nc", tmp_path) + options)
     with pytest.raises(NotImplementedError, match=message):
         _check_supported(args)
+
+
+def _config(path, output):
+    return f"""
+config_version = 1
+input = {json.dumps(str(path))}
+output_dir = {json.dumps(str(output))}
+geometry = "spherical"
+fluid = "boussinesq"
+vertical_coordinate_type = "z"
+vertical_coordinate = "z"
+vertical_velocity_type = "w"
+x_coordinate = "lat"
+y_coordinate = "lon"
+levels = [2]
+times = [1]
+transfer_type = "both"
+support_radii = [80]
+base_radius = 100
+lmax = 2
+compute_decomposition = true
+"""
+
+
+def test_toml_configuration_cli_overrides_and_resolved_metadata(tmp_path):
+    source, config = tmp_path / "input.nc", tmp_path / "run.toml"
+    _input(source)
+    config.write_text(_config(source, tmp_path))
+    with pytest.warns(UserWarning, match="support diameter"):
+        main(["--config", str(config), "--no-compute-decomposition", "--output-dtype", "float64",
+              "--representative-lengths", "40", "--representative-factor", "0.5"])
+    with xr.open_dataset(tmp_path / "transfer.nc") as out:
+        assert out.transfer.dtype == np.dtype("float64")
+        assert out.component.values.tolist() == ["total"]
+        np.testing.assert_array_equal(out.g_support_radius, [80.])
+        resolved = json.loads(out.attrs["resolved_config"])
+        assert resolved["compute_decomposition"] is False
+        assert resolved["output_dtype"] == "float64"
+        assert resolved["support_radii"] is None
+        assert resolved["representative_lengths"] == [40.]
+        assert resolved["backend"] == "harmonic"
+        assert resolved["boundary"] == "global-sphere"
+        assert resolved["scale_reference"] == "g"
+        assert resolved["vertical_unit"] == "m"
+        assert resolved["resolved_time_indices"] == [1]
+        assert resolved["resolved_stencil_coordinates"] == [[1., 2., 3.]]
+        assert resolved["resolved_stencil_coordinate_unit"] == "m"
+        assert resolved["config"] == str(config)
+
+
+def test_toml_configuration_without_overrides(tmp_path):
+    source, config = tmp_path / "input.nc", tmp_path / "run.toml"
+    _input(source)
+    config.write_text(_config(source, tmp_path))
+    with pytest.warns(UserWarning, match="support diameter"):
+        main(["--config", str(config)])
+    with xr.open_dataset(tmp_path / "transfer.nc") as out:
+        assert out.component.size == 5
+        resolved = json.loads(out.attrs["resolved_config"])
+        assert resolved["compute_decomposition"] is True
+        assert resolved["output_dtype"] == "float32"
+
+
+def test_toml_static_validation_and_density_override(tmp_path, capsys):
+    config = tmp_path / "run.toml"
+    config.write_text(_config(tmp_path / "missing.nc", tmp_path) + "\nreference_density = [1.0]\n")
+    main(["--config", str(config), "--density-variable", "rho", "--validate-config"])
+    assert "input, grid and output paths were not checked" in capsys.readouterr().out
+    assert not (tmp_path / "transfer.nc").exists()
+    args = _parse_arguments(["--config", str(config), "--density-variable", "rho"])
+    assert args.reference_density is None
+    assert args.density_variable == "rho"
+    assert args.atmosphere == "shallow"
+
+
+@pytest.mark.parametrize("options, message", [
+    (["--fluid", "anelastic"], "reference density is required"),
+    (["--vertical-coordinate-type", "p", "--reference-density", "1"], "reference-pressure"),
+    (["--reference-pressure", "1000"], "apply only to pressure"),
+    (["--lmax", "1"], "lmax must be at least 2"),
+    (["--levels", "2", "2"], "distinct finite values"),
+])
+def test_static_validation_rejects_invalid_effective_options(tmp_path, options, message):
+    config = tmp_path / "run.toml"
+    config.write_text(_config(tmp_path / "missing.nc", tmp_path))
+    with pytest.raises(ValueError, match=message):
+        main(["--config", str(config), "--validate-config", *options])
+
+
+def test_toml_boolean_and_cli_values_override_each_other(tmp_path):
+    config = tmp_path / "run.toml"
+    contents = _config(tmp_path / "input.nc", tmp_path).replace(
+        "compute_decomposition = true", "compute_decomposition = false"
+    )
+    config.write_text(contents)
+    args = _parse_arguments(["--config", str(config), "--compute-decomposition", "--threads", "3"])
+    assert args.compute_decomposition is True
+    assert args.threads == 3
+
+
+def test_toml_string_starting_with_dash_and_help_with_missing_config(tmp_path, capsys):
+    config = tmp_path / "run.toml"
+    config.write_text(_config(tmp_path / "input.nc", tmp_path) + '\nprefilter_history = "--custom-filter"\n')
+    args = _parse_arguments(["--config", str(config)])
+    assert args.prefilter_history == "--custom-filter"
+    with pytest.raises(SystemExit) as result:
+        _parse_arguments(["--config", str(tmp_path / "missing.toml"), "--help"])
+    assert result.value.code == 0
+    assert "--config" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("extra, message", [
+    ("unknown_option = 1", "unknown configuration keys"),
+    ("threads = true", "invalid value type"),
+    ('output_dtype = "float16"', "invalid value"),
+    ('times = [2020-01-01T01:00:00Z]', "invalid value type"),
+    ("[nested]\nthreads = 2", "unknown configuration keys"),
+    ("config_version = 2", "config_version must be"),
+])
+def test_toml_rejects_invalid_configuration(tmp_path, extra, message, capsys):
+    config = tmp_path / "run.toml"
+    contents = _config(tmp_path / "input.nc", tmp_path)
+    if extra.startswith("times ="):
+        contents = contents.replace("times = [1]", extra)
+    elif extra.startswith("config_version ="):
+        contents = contents.replace("config_version = 1", extra)
+    else:
+        contents += "\n" + extra + "\n"
+    config.write_text(contents)
+    with pytest.raises(SystemExit):
+        _parse_arguments(["--config", str(config)])
+    assert message in capsys.readouterr().err

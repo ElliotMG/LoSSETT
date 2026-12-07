@@ -2,18 +2,28 @@
 
 import argparse
 from importlib.metadata import PackageNotFoundError, distribution
+import json
 from pathlib import Path
 import subprocess
+import sys
 import warnings
 
 import numpy as np
 import xarray as xr
 
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
+
 from lossett.calc.compute_distances_and_angles import RADIUS_EARTH
 
 
 def _parser():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--config", help="TOML configuration file")
+    parser.add_argument("--validate-config", action="store_true",
+                        help="check static options without opening input or calculating transfer")
     parser.add_argument("--input", required=True, help="input NetCDF file or Zarr store")
     parser.add_argument("--output-dir", required=True, help="directory for the new output")
     parser.add_argument("--output-format", choices=("netcdf", "zarr"), default="netcdf")
@@ -44,7 +54,7 @@ def _parser():
     parser.add_argument("--horizontal-only", choices=("horizontal-derivatives", "horizontal-velocity"))
     parser.add_argument("--backend", choices=("auto", "harmonic", "fft", "pairwise"), default="auto")
     parser.add_argument("--transfer-type", choices=("increment", "les", "both"), required=True)
-    parser.add_argument("--compute-decomposition", action="store_true")
+    parser.add_argument("--compute-decomposition", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--output-dtype", choices=("float32", "float64"), default="float32")
     parser.add_argument("--kernel", choices=("mollifier", "heat", "gaussian"), default="mollifier")
     parser.add_argument("--kernel-relationship", choices=("matched", "same"), default="matched")
@@ -66,6 +76,77 @@ def _parser():
     parser.add_argument("--prefilter-history", help="description of upstream prefiltering")
     parser.add_argument("--collocation-history", help="description of upstream collocation")
     return parser
+
+
+def _config_arguments(parser, path):
+    try:
+        with open(path, "rb") as stream:
+            config = tomllib.load(stream)
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        parser.error(f"cannot read TOML configuration {path}: {error}")
+    version = config.pop("config_version", 1)
+    if type(version) is not int or version != 1:
+        parser.error("config_version must be the integer 1")
+    actions = {action.dest: action for action in parser._actions
+               if action.dest not in ("help", "config", "validate_config")}
+    unknown = config.keys() - actions.keys()
+    if unknown:
+        parser.error(f"unknown configuration keys: {', '.join(sorted(unknown))}")
+    tokens = {}
+    for key, value in config.items():
+        action = actions[key]
+        option = action.option_strings[0]
+        if isinstance(action, argparse.BooleanOptionalAction):
+            if type(value) is not bool:
+                parser.error(f"configuration {key} must be a boolean")
+            tokens[key] = [option if value else f"--no-{option[2:]}"]
+            continue
+        is_list = action.nargs is not None
+        if is_list and (not isinstance(value, list) or not value
+                        or isinstance(action.nargs, int) and len(value) != action.nargs):
+            parser.error(f"configuration {key} must be a nonempty array of the required length")
+        values = value if is_list else [value]
+        for item in values:
+            if action.type is float:
+                valid = type(item) in (int, float)
+            elif action.type is int:
+                valid = type(item) is int
+            elif key == "times":
+                valid = type(item) in (int, str)
+            else:
+                valid = type(item) is str
+            if not valid:
+                parser.error(f"invalid value type for configuration {key}")
+            if action.choices is not None and item not in action.choices:
+                parser.error(f"invalid value for configuration {key}: {item!r}")
+        if is_list:
+            tokens[key] = [option, *(str(item) for item in values)]
+        else:
+            tokens[key] = [f"{option}={value}"]
+    return tokens
+
+
+def _parse_arguments(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    bootstrap = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    bootstrap.add_argument("--config")
+    preliminary, _ = bootstrap.parse_known_args(argv)
+    parser = _parser()
+    if "--help" in argv or "-h" in argv:
+        return parser.parse_args(["--help"])
+    if preliminary.config is None:
+        return parser.parse_args(argv)
+    config_tokens = _config_arguments(parser, preliminary.config)
+    supplied = {token.split("=", 1)[0] for token in argv if token.startswith("--")}
+    overridden = set()
+    for action in parser._actions:
+        if supplied.intersection(action.option_strings):
+            overridden.add(action.dest)
+    for alternatives in ({"support_radii", "representative_lengths"}, {"reference_density", "density_variable"}):
+        if overridden & alternatives:
+            overridden.update(alternatives)
+    config_argv = [token for key, tokens in config_tokens.items() if key not in overridden for token in tokens]
+    return parser.parse_args(config_argv + argv)
 
 
 def _check_supported(args):
@@ -93,6 +174,30 @@ def _check_supported(args):
         raise ValueError("representative factor must be positive and finite")
     if args.threads < 1:
         raise ValueError("threads must be positive")
+    if args.lmax is not None and args.lmax < 2:
+        raise ValueError("lmax must be at least 2")
+    if args.reference_density is not None and args.density_variable is not None:
+        raise ValueError("choose reference-density or density-variable, not both")
+    if (args.fluid == "anelastic" or args.vertical_coordinate_type == "p") and (
+        args.reference_density is None and args.density_variable is None
+    ):
+        raise ValueError("reference density is required for anelastic or pressure-coordinate calculations")
+    if args.vertical_coordinate_type == "p" and (
+        args.reference_pressure is None or args.reference_radius is None
+    ):
+        raise ValueError("pressure coordinates require --reference-pressure and --reference-radius")
+    if args.vertical_coordinate_type == "z" and (
+        args.reference_pressure is not None or args.reference_radius is not None
+    ):
+        raise ValueError("reference pressure and radius apply only to pressure coordinates")
+    if args.stencil is not None and len(args.levels) != 1:
+        raise ValueError("an explicit stencil currently requires exactly one output level")
+    if not np.isfinite(args.levels).all() or len(set(args.levels)) != len(args.levels):
+        raise ValueError("output levels must be distinct finite values")
+    scales = np.asarray(args.support_radii or args.representative_lengths, dtype=float)
+    if (not np.isfinite(scales).all() or np.any(scales <= 0)
+            or len(np.unique(scales)) != len(scales)):
+        raise ValueError("scales must be distinct positive finite values")
 
 
 def _revision():
@@ -110,8 +215,6 @@ def _revision():
 
 
 def _density(ds, args, level_name, size):
-    if args.reference_density is not None and args.density_variable is not None:
-        raise ValueError("choose reference-density or density-variable, not both")
     if args.density_variable is not None:
         value = ds[args.density_variable]
         if value.dims != (level_name,):
@@ -215,8 +318,6 @@ def _vertical_reference(ds, args):
 def _stencils(values, args):
     if len(set(args.levels)) != len(args.levels):
         raise ValueError("output levels must be unique")
-    if args.stencil is not None and len(args.levels) != 1:
-        raise ValueError("an explicit stencil currently requires exactly one output level")
     result = []
     for level in args.levels:
         matches = np.flatnonzero(values == level)
@@ -326,6 +427,17 @@ def _calculate(ds, args):
     if not np.isfinite(cast).all():
         raise ArithmeticError("output dtype cannot represent all calculated transfers")
     package_version, revision, state = _software_metadata()
+    resolved_config = vars(args).copy()
+    resolved_config.pop("validate_config")
+    resolved_config.update(
+        config=str(Path(args.config).resolve()) if args.config else None,
+        input=str(Path(args.input).resolve()), output_dir=str(Path(args.output_dir).resolve()),
+        backend="harmonic", boundary="global-sphere", x_coordinate=xname, y_coordinate=yname,
+        vertical_velocity_variable=vname, vertical_unit=unit, lmax=lmax, scale_reference=scale_reference,
+        resolved_time_indices=time_indices,
+        resolved_stencil_coordinates=[[float(coord[i]) for i in stencil] for stencil in stencils],
+        resolved_stencil_coordinate_unit="m" if args.vertical_coordinate_type == "z" else "Pa",
+    )
     out = xr.Dataset(
         {"transfer": (("time", "level", "scale", "formulation", "component", "latitude", "longitude"), cast),
          "reference_radius": ("level", [radii[s[1]] for s in stencils]),
@@ -363,6 +475,7 @@ def _calculate(ds, args):
                "input_variable_names": ", ".join((args.u_variable, args.v_variable, vname)),
                "input_horizontal_coordinate_names": ", ".join((xname, yname)),
                "input_vertical_unit": unit,
+               "resolved_config": json.dumps(resolved_config, sort_keys=True, allow_nan=False),
                "limitations": "nominal compact support before spectral truncation; convergence is not guaranteed"},
     )
     if args.reference_pressure is not None:
@@ -400,9 +513,11 @@ def _calculate(ds, args):
 def main(argv=None):
     from lossett.calc.transfer_output import write_transfer_dataset
 
-    parser = _parser()
-    args = parser.parse_args(argv)
+    args = _parse_arguments(argv)
     _check_supported(args)
+    if args.validate_config:
+        print("Static option checks passed; input, grid and output paths were not checked.")
+        return
     output = Path(args.output_dir) / ("transfer.nc" if args.output_format == "netcdf" else "transfer.zarr")
     if output.exists():
         raise FileExistsError(f"output already exists: {output}")
