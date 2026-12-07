@@ -2,8 +2,8 @@
 
 The unified interface is under development. The implemented paths are
 the global spherical-harmonic backend and periodic Cartesian FFT backend, with geometric vertical velocity,
-endpoint increments, a standard mollifier H and matched G = H * H. Cartesian
-also supports the same kernel for G and H. The
+endpoint increments, a standard mollifier H and matched G = H * H by default.
+Both backends also support the same kernel for G and H. The
 interface accepts planned choices for other backends, kernels, boundaries,
 surface-intersection handling, horizontal-only diagnostics, pressure velocity,
 potential-temperature levels and midpoint increments, but rejects them with
@@ -139,7 +139,7 @@ not the older harmonic-specific CLI.
 | `--compute-decomposition`, `--no-compute-decomposition` | Off | Include or omit the four components along with the total. |
 | `--output-dtype` | `float32` | Transfer storage type, `float32` or `float64`; computation remains float64. |
 | `--kernel` | `mollifier` | `mollifier`, or planned `heat` or `gaussian`. |
-| `--kernel-relationship` | `matched` | `matched` means G = H * H; `same` means G = H and is currently supported only for Cartesian FFT. |
+| `--kernel-relationship` | `matched` | `matched` means G = H * H; `same` means G = H. |
 | `--increment-position` | `endpoint` | `endpoint` or planned `midpoint`. |
 | `--support-radii` | Required unless representative lengths supplied | One or more distinct nominal support radii in metres. |
 | `--representative-lengths` | Required unless support radii supplied | One or more representative physical lengths in metres, mutually exclusive with support radii. |
@@ -157,7 +157,8 @@ not the older harmonic-specific CLI.
 
 For matched mollifiers, the nominal G support radius is twice the nominal H
 support radius, before spherical spectral truncation. Spherical spectral truncation can introduce
-tails outside either nominal radius. Cartesian supports describe the sampled,
+tails outside either nominal radius. For same-kernel filtering the nominal
+support radii are equal. Cartesian supports describe the sampled,
 periodic discrete kernels. A support radius and a representative
 length are different quantities; the default factor of one is an explicit
 convention, not an assertion that the G radial-integrand peak is at half its

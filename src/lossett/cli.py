@@ -155,8 +155,6 @@ def _check_supported(args):
             raise NotImplementedError("the unified spherical CLI currently supports only the harmonic backend")
         if (args.boundary or "global-sphere") != "global-sphere":
             raise NotImplementedError("the spherical harmonic backend requires global-sphere boundaries")
-        if args.kernel_relationship != "matched":
-            raise NotImplementedError("same-kernel filtering is not yet implemented for the spherical CLI")
     else:
         if args.backend not in ("auto", "fft"):
             raise NotImplementedError("the unified Cartesian CLI currently supports only the FFT backend")
@@ -429,11 +427,13 @@ def _calculate(ds, args):
             centre = stencil[1]
             metric_radius = args.base_radius if args.atmosphere == "shallow" else radii[centre]
             for si, support in enumerate(supports):
-                scale = support / ((4 if scale_reference == "g" else 2) * metric_radius)
-                if not 0 < scale < np.pi / 4:
+                matched = args.kernel_relationship == "matched"
+                g_factor = 4 if matched else 2
+                scale = support / ((g_factor if scale_reference == "g" else 2) * metric_radius)
+                if not 0 < g_factor * scale < np.pi:
                     raise ValueError("mollifier G support must be smaller than half the sphere circumference")
                 spacing = max(np.pi / (len(lat) - 1), 2 * np.pi / len(lon))
-                if 8 * scale / spacing < 10:
+                if 2 * g_factor * scale / spacing < 10:
                     warnings.warn("G support diameter is below 10 grid spacings; convergence is not guaranteed",
                                   UserWarning, stacklevel=2)
                 options = dict(lmax=lmax, threads=args.threads,
@@ -443,7 +443,8 @@ def _calculate(ds, args):
                 inputs = (np.deg2rad(lat), np.deg2rad(lon), radii[stencil], coord[stencil],
                           None if rho is None else rho[stencil], args.gravity, *fields, scale)
                 for fi, formulation in enumerate(formulations):
-                    transfer = (calculate_increment(*inputs, **options) if formulation == "increment"
+                    transfer = (calculate_increment(*inputs, kernel_relationship=args.kernel_relationship,
+                                                    **options) if formulation == "increment"
                                 else calculate_les(*inputs, **options)[0])
                     data[ti, zi, si, fi] = np.moveaxis(
                         transfer[..., :5 if args.compute_decomposition else 1], -1, 0,
@@ -467,8 +468,10 @@ def _calculate(ds, args):
         {"transfer": (("time", "level", "scale", "formulation", "component", "latitude", "longitude"), cast),
          "reference_radius": ("level", [radii[s[1]] for s in stencils]),
          "stencil_coordinate": (("level", "stencil"), np.array([coord[s] for s in stencils])),
-         "g_support_radius": ("scale", supports * (1 if scale_reference == "g" else 2)),
-         "h_support_radius": ("scale", supports * (0.5 if scale_reference == "g" else 1)),
+         "g_support_radius": ("scale", supports * (
+             2 if args.kernel_relationship == "matched" and scale_reference == "h" else 1)),
+         "h_support_radius": ("scale", supports * (
+             0.5 if args.kernel_relationship == "matched" and scale_reference == "g" else 1)),
          "representative_length": ("scale", supports * args.representative_factor)},
         coords={"time": ds[args.time_coordinate].values[time_indices], "level": coord[[s[1] for s in stencils]],
                 "scale": supports, "stencil": [0, 1, 2], "formulation": list(formulations),

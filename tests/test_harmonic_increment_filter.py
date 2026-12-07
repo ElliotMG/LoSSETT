@@ -16,7 +16,8 @@ from lossett.calc.harmonic_increment_filter import _shell_moments, calculate_inc
 from lossett.calc.harmonic_vector_filter import _filter_spin, _response
 from experiments.group_filter.validate_harmonic_increment_real import main as validate_origins
 from experiments.group_filter.validate_harmonic_les_real import main as validate_les_origins
-from lossett.calc.group_increments import group_increment_shell
+from lossett.calc.group_increments import _group_increment_shell, group_increment_shell
+from lossett.filtering.group_kernels import mollifier_les_fiber_moments
 from tests.test_harmonic_vector_filter import cc_weights, grid
 
 
@@ -91,6 +92,43 @@ def test_increment_rejects_invalid_pressure_geometry():
     with pytest.raises(ValueError, match="output_lmax"):
         calculate_increment(lat, lon, [2.2, 2.1, 2.], [150., 200., 250.], [1., 1., 1.], 1.,
                             zero, zero, zero, 0.7, lmax=6, output_lmax=7)
+    with pytest.raises(ValueError, match="kernel_relationship"):
+        calculate_increment(lat, lon, [2.2, 2.1, 2.], [150., 200., 250.], [1., 1., 1.], 1.,
+                            zero, zero, zero, 0.7, lmax=6, kernel_relationship="invalid")
+
+
+def test_same_kernel_increment_moments_match_direct_group_quadrature():
+    lat, lon, normal, east, north = grid(49, 96)
+    potential = normal[..., 0] * normal[..., 2]
+    tangent = np.stack((normal[..., 2], np.zeros_like(potential), normal[..., 0]), axis=-1)
+    tangent -= 2 * potential[..., None] * normal
+    velocity = (np.cross(np.array([0.2, 0.1, -0.3]), normal)
+                + 0.3 * tangent + (1.2 + 0.25 * potential)[..., None] * normal)
+    u, v, w = (np.sum(velocity * basis, axis=-1) for basis in (east, north, normal))
+    scale = 0.7
+    actual = _shell_moments(lat, lon, u, v, w, 1., scale, 8, 1, horizontal=True,
+                            kernel_relationship="same")
+    directions, values, gradient, gradw = spectral_shell_fields(lat, lon, u, v, w, radius=1., lmax=8)
+    targets = directions.reshape(-1, 3)
+    for row, col in ((0, 0), (12, 31), (24, 50)):
+        origin = directions[row, col]
+        moments = mollifier_les_fiber_moments(np.clip(targets @ origin, -1, 1), scale)
+        reference = _group_increment_shell(
+            origin, values[row, col], targets, values.reshape(-1, 3),
+            gradient.reshape(-1, 3, 3), gradw.reshape(-1, 3),
+            cc_weights(len(lat), len(lon)).ravel(), radius=1., heat_time=None,
+            mollifier_scale=scale, atmosphere="deep", fiber_tolerance=1e-9,
+            fiber_moments=moments, decomposition=True,
+        )
+        for name in ("horizontal_total", "horizontal_isotropic", "horizontal_mixed",
+                     "structure_horizontal", "structure_vertical"):
+            key = "horizontal" if name == "horizontal_total" else name
+            assert actual[name][row, col] == pytest.approx(reference[key], abs=5e-5)
+        for name, reference_name in (("flux_normal", "vertical_flux_normal"),
+                                     ("flux_mixed", "vertical_flux_mixed")):
+            assert actual[name][row, col] == pytest.approx(reference[reference_name], abs=5e-5)
+        np.testing.assert_allclose(actual["mixed_moment"][row, col], reference["mixed_moment"],
+                                   rtol=0, atol=5e-5)
 
 
 @pytest.mark.parametrize("flow", ["divergence", "rotation", "strain"])
