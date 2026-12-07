@@ -204,6 +204,102 @@ def test_spherical_fft_rejects_harmonic_options(tmp_path):
 
 @pytest.mark.parametrize("atmosphere", ["shallow", "deep"])
 @pytest.mark.parametrize("relationship", ["matched", "same"])
+def test_pairwise_map_matches_fft_full_workflow(tmp_path, atmosphere, relationship):
+    pytest.importorskip("numba")
+    from lossett.calc.spherical_fft_increment_filter import calculate_increment
+    from lossett.calc.spherical_fft_les_filter import calculate_les
+    from lossett.calc.spherical_pairwise_filter import PairwiseMap
+
+    ds = _input(tmp_path / "input.nc")
+    latitude = np.deg2rad(ds.lat.values)
+    longitude = np.deg2rad(ds.lon.values)
+    ds["u"].values[:] = np.cos(latitude)[None, None, :, None]
+    ds["v"].values[:] = (np.sin(latitude) * np.cos(latitude))[None, None, :, None]
+    fields = [ds[name].values[1, 1:4] for name in ("u", "v", "w")]
+    radius = 100. if atmosphere == "shallow" else 102.
+    scale = 80 / ((4 if relationship == "matched" else 2) * radius)
+    common = dict(coordinate_type="height", fluid="boussinesq", atmosphere=atmosphere,
+                  shallow_radius=100. if atmosphere == "shallow" else None, quadrature_tolerance=0.5)
+    inputs = (latitude, longitude, [101., 102., 103.], [1., 2., 3.], None, 9.81, *fields, scale)
+    pairwise = PairwiseMap(*inputs, kernel_relationship=relationship, **common)
+    actual, masses = pairwise.calculate(("increment", "les"), decomposition=True)
+    increment, inc_mass = calculate_increment(*inputs, kernel_relationship=relationship, **common)
+    les, les_mass = calculate_les(*inputs, **common)
+    np.testing.assert_allclose(actual, np.stack((increment, les)), rtol=2e-10, atol=2e-13)
+    np.testing.assert_allclose(masses, np.stack((inc_mass, les_mass)), rtol=2e-10, atol=2e-13)
+    total_only, total_masses = pairwise.calculate(("increment", "les"), decomposition=False)
+    np.testing.assert_allclose(total_only[..., 0], actual[..., 0], rtol=2e-10, atol=2e-13)
+    np.testing.assert_allclose(total_masses, masses, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("atmosphere,relationship,formulation", [
+    ("shallow", "matched", "both"),
+    ("deep", "same", "increment"),
+    ("shallow", "same", "les"),
+])
+def test_spherical_pairwise_cli_matches_fft(tmp_path, atmosphere, relationship, formulation):
+    pytest.importorskip("numba")
+    source = tmp_path / "input.nc"
+    ds = _input(source)
+    latitude = np.deg2rad(ds.lat.values)[None, None, :, None]
+    ds["u"].values[:] = np.cos(latitude)
+    ds["v"].values[:] = np.sin(latitude) * np.cos(latitude)
+    ds.to_netcdf(source, mode="w")
+    pair_dir, fft_dir = tmp_path / "pair", tmp_path / "fft"
+    pair_dir.mkdir()
+    fft_dir.mkdir()
+    for backend, directory in (("pairwise", pair_dir), ("fft", fft_dir)):
+        args = _arguments(source, directory)
+        i = args.index("--lmax")
+        del args[i:i + 2]
+        args[args.index("--transfer-type") + 1] = formulation
+        args += ["--backend", backend, "--atmosphere", atmosphere, "--kernel-relationship", relationship,
+                 "--quadrature-tolerance", "0.5", "--compute-decomposition", "--output-dtype", "float64",
+                 "--subdomain", "-45", "45", "0", "180"]
+        with pytest.warns(UserWarning, match="support diameter"):
+            main(args)
+    with xr.open_dataset(pair_dir / "transfer.nc") as actual, xr.open_dataset(fft_dir / "transfer.nc") as expected:
+        np.testing.assert_allclose(actual.transfer, expected.transfer, rtol=2e-10, atol=2e-13)
+        np.testing.assert_allclose(actual.kernel_mass, expected.kernel_mass, rtol=2e-10, atol=2e-13)
+        assert actual.attrs["backend"] == "pairwise"
+        assert actual.attrs["normalization"] == "none"
+        assert json.loads(actual.attrs["resolved_config"])["quadrature_tolerance"] == 0.5
+
+
+def test_spherical_pairwise_cli_pressure_anelastic_horizontal_only(tmp_path):
+    pytest.importorskip("numba")
+    source = tmp_path / "input.nc"
+    ds = _input(source).drop_vars("w")
+    latitude = np.deg2rad(ds.lat.values)[None, None, :, None]
+    ds["u"].values[:] = np.cos(latitude)
+    ds["v"].values[:] = np.sin(latitude) * np.cos(latitude)
+    ds = ds.assign_coords(z=1000. - ds.z.values).rename({"z": "pressure"})
+    ds.pressure.attrs["units"] = "hPa"
+    ds.to_netcdf(source, mode="w")
+    outputs = []
+    for backend in ("pairwise", "fft"):
+        directory = tmp_path / backend
+        directory.mkdir()
+        args = _arguments(source, directory)
+        i = args.index("--lmax")
+        del args[i:i + 2]
+        args += ["--backend", backend, "--atmosphere", "deep", "--fluid", "anelastic",
+                 "--vertical-coordinate-type", "p", "--vertical-coordinate", "pressure",
+                 "--levels", "998", "--reference-density", "1", "1.1", "1.2", "1.3", "1.4",
+                 "--reference-pressure", "1000", "--reference-radius", "100", "--gravity", "10",
+                 "--quadrature-tolerance", "0.5", "--horizontal-only", "horizontal-velocity",
+                 "--output-dtype", "float64"]
+        with pytest.warns(UserWarning, match="support diameter"):
+            main(args)
+        with xr.open_dataset(directory / "transfer.nc") as out:
+            outputs.append(out.load())
+    np.testing.assert_allclose(outputs[0].transfer, outputs[1].transfer, rtol=2e-10, atol=2e-13)
+    np.testing.assert_allclose(outputs[0].kernel_mass, outputs[1].kernel_mass, rtol=2e-10, atol=2e-13)
+    assert outputs[0].attrs["input_variable_names"] == "u, v"
+
+
+@pytest.mark.parametrize("atmosphere", ["shallow", "deep"])
+@pytest.mark.parametrize("relationship", ["matched", "same"])
 @pytest.mark.parametrize("formulation", ["increment", "both"])
 def test_spherical_fft_increment_cli_matches_calculator(tmp_path, atmosphere, relationship, formulation):
     from lossett.calc.spherical_fft_increment_filter import calculate_increment

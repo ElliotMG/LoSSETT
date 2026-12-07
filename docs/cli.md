@@ -1,17 +1,18 @@
 # Unified command-line interface
 
 The unified interface is under development. The implemented paths are
-the global spherical-harmonic, spherical longitude-FFT and periodic Cartesian
-FFT backends, with geometric vertical velocity,
+the global spherical-harmonic, spherical longitude-FFT, spherical pairwise and
+periodic Cartesian FFT backends, with geometric vertical velocity,
 endpoint increments, a standard mollifier H and matched G = H * H by default.
-All three backends also support the same kernel for G and H. The
+All four backends also support the same kernel for G and H. The
 interface accepts planned choices for other backends, kernels, boundaries,
 surface-intersection handling, horizontal-derivative-only diagnostics, pressure velocity,
 potential-temperature levels and midpoint increments, but rejects them with
 an explicit error. Do not interpret a listed choice as an implemented feature.
 The existing commands remain available.
 
-Install the harmonic dependency with `pip install 'lossett[harmonic]'`. The
+Install the harmonic dependency with `pip install 'lossett[harmonic]'`, or
+the pairwise dependency with `pip install 'lossett[acceleration]'`. The
 installed `lossett` command is equivalent to `python -m lossett.cli`. For
 example, with a height-coordinate Boussinesq input:
 
@@ -27,7 +28,8 @@ python -m lossett.cli \
 The output directory must already exist. The command creates `transfer.nc`
 or `transfer.zarr` there and never overwrites an existing output. Inputs must
 already be collocated and in m/s. Spherical harmonics require a uniform, pole-inclusive, south-to-north
-latitude grid with periodic longitude and no duplicate endpoint. Spherical FFT accepts uniformly spaced
+latitude grid with periodic longitude and no duplicate endpoint. Spherical pairwise
+also requires this pole-inclusive south-to-north grid. Spherical FFT accepts uniformly spaced
 global latitudes in either direction, including grids with no pole row; longitude must be uniformly
 spaced, increasing and periodic without a duplicate endpoint. Cartesian input requires uniformly
 spaced, increasing periodic x and y coordinates in metres, without duplicate endpoints. Filtering
@@ -58,6 +60,16 @@ requested it has a formulation dimension. A small mass error alone does not
 establish convergence; check both the filtering and derivatives. Changing the
 tolerance does not normalize or improve the quadrature. `--lmax` and `--threads`
 other than 1 are unsupported for this backend.
+
+For spherical calculations, `--backend pairwise` uses the optimized compact
+support pairwise workflow with fused increment decomposition, exact moment
+deduplication, bounded ring and filtered-row caches, and vector-only filtering
+on the outer LES stencil levels. It supports the same transfer, kernel
+relationship, fluid, atmosphere and vertical-coordinate choices as spherical
+FFT. It uses finite-difference horizontal derivatives and the same
+unnormalized kernel mass and tolerance checks described above. A subdomain
+currently selects output only; the full global map is still computed.
+The backend is serial and does not accept `--lmax` or `--threads` other than 1.
 
 The Cartesian FFT path accepts height- or pressure-coordinate Boussinesq and
 anelastic inputs. Pressure surfaces are treated as flat reference-height
@@ -158,7 +170,7 @@ not the older harmonic-specific CLI.
 | `--boundary` | `global-sphere` (spherical), `periodic` (Cartesian) | The planned `limited-area` option is not implemented. |
 | `--surface-intersection` | `not-implemented` | No surface-intersection check is performed; `error`, `mask` and `truncate` are reserved but not implemented. |
 | `--horizontal-only` | Off | `horizontal-velocity` sets vertical velocity to zero before calculation; `horizontal-derivatives` is planned and not implemented. |
-| `--backend` | `auto` | Spherical `auto` selects `harmonic`; Cartesian `auto` selects `fft`. Spherical pairwise is not yet connected. |
+| `--backend` | `auto` | Spherical supports `harmonic`, `fft` and `pairwise`; `auto` selects `harmonic`. Cartesian supports `fft`. |
 | `--transfer-type` | Required | `increment`, `les`, or `both`. |
 | `--compute-decomposition`, `--no-compute-decomposition` | Off | Include or omit the four components along with the total. |
 | `--output-dtype` | `float32` | Transfer storage type, `float32` or `float64`; computation remains float64. |
@@ -173,9 +185,9 @@ not the older harmonic-specific CLI.
 | `--density-variable` | None | Name of a one-dimensional reference-density variable in kg m-3, mutually exclusive with `--reference-density`. |
 | `--reference-pressure` | None | Input pressure-coordinate value at which `--reference-radius` is specified; required for spherical pressure input. |
 | `--reference-radius` | None | Radius in metres at `--reference-pressure`; required for spherical pressure input. |
-| `--lmax` | Grid maximum | Spherical harmonic bandlimit; choose and validate explicitly when appropriate. Not supported for FFT backends. |
-| `--threads` | `1` | Positive number of harmonic-transform threads; FFT backends currently require 1. |
-| `--quadrature-tolerance` | `0.01` for spherical FFT | Maximum allowed absolute departure of each unnormalized G or H kernel mass from one. Not supported for other backends. |
+| `--lmax` | Grid maximum | Spherical harmonic bandlimit; choose and validate explicitly when appropriate. Not supported for FFT or pairwise backends. |
+| `--threads` | `1` | Positive number of harmonic-transform threads; FFT and pairwise backends currently require 1. |
+| `--quadrature-tolerance` | `0.01` for spherical FFT and pairwise | Maximum allowed absolute departure of each unnormalized G or H kernel mass from one. Not supported for other backends. |
 | `--prefilter-history` | Input `prefilter_history` attribute or `unknown` | Description of upstream prefiltering. |
 | `--collocation-history` | Input `collocation_history` attribute or `unknown` | Description of upstream collocation. |
 | `--help` | N/A | Show CLI help. |

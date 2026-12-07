@@ -153,13 +153,11 @@ def _parse_arguments(argv=None):
 
 def _check_supported(args):
     if args.geometry == "spherical":
-        if args.backend not in ("auto", "harmonic", "fft"):
-            raise NotImplementedError("the spherical pairwise backend is not yet connected")
         if (args.boundary or "global-sphere") != "global-sphere":
             raise NotImplementedError("spherical backends require global-sphere boundaries")
-        if args.backend == "fft":
+        if args.backend in ("fft", "pairwise"):
             if args.lmax is not None or args.threads != 1:
-                raise ValueError("lmax and transform threads are not supported by the spherical FFT backend")
+                raise ValueError(f"lmax and transform threads are not supported by the spherical {args.backend} backend")
     else:
         if args.backend not in ("auto", "fft"):
             raise NotImplementedError("the unified Cartesian CLI currently supports only the FFT backend")
@@ -172,8 +170,8 @@ def _check_supported(args):
         if args.lmax is not None or args.threads != 1:
             raise ValueError("lmax and transform threads are not supported by the Cartesian FFT backend")
     if args.quadrature_tolerance is not None:
-        if args.geometry != "spherical" or args.backend != "fft":
-            raise ValueError("quadrature tolerance applies only to spherical FFT")
+        if args.geometry != "spherical" or args.backend not in ("fft", "pairwise"):
+            raise ValueError("quadrature tolerance applies only to spherical FFT or pairwise")
         if not np.isfinite(args.quadrature_tolerance) or args.quadrature_tolerance <= 0:
             raise ValueError("quadrature tolerance must be positive and finite")
     for selected, supported, message in (
@@ -403,14 +401,21 @@ def _velocity_inputs(ds, args, xname, yname):
 
 
 def _calculate(ds, args):
-    backend = "fft" if args.backend == "fft" else "harmonic"
+    backend = args.backend if args.backend in ("fft", "pairwise") else "harmonic"
     if backend == "harmonic":
         import ducc0
         from lossett.calc.harmonic_increment_filter import calculate_increment
         from lossett.calc.harmonic_les_filter import calculate_les
-    else:
+    elif backend == "fft":
         from lossett.calc.spherical_fft_increment_filter import calculate_increment
         from lossett.calc.spherical_fft_les_filter import calculate_les
+    else:
+        try:
+            from lossett.calc.spherical_pairwise_filter import PairwiseMap
+        except ModuleNotFoundError as exc:
+            if exc.name != "numba":
+                raise
+            raise ModuleNotFoundError("the spherical pairwise backend requires the acceleration extra") from exc
 
     xname = args.x_coordinate or "latitude"
     yname = args.y_coordinate or "longitude"
@@ -441,7 +446,7 @@ def _calculate(ds, args):
     data = np.empty((len(time_indices), len(stencils), len(supports), len(formulations),
                      len(components) if args.compute_decomposition else 1, len(lat), len(lon)), dtype=float)
     masses = np.empty((len(time_indices), len(stencils), len(supports), len(formulations), len(lat), len(lon))) \
-        if backend == "fft" else None
+        if backend in ("fft", "pairwise") else None
     tolerance = args.quadrature_tolerance if args.quadrature_tolerance is not None else 0.01
     for ti, time_index in enumerate(time_indices):
         for zi, stencil in enumerate(stencils):
@@ -456,9 +461,9 @@ def _calculate(ds, args):
                 if not 0 < g_factor * scale < np.pi:
                     raise ValueError("mollifier G support must be smaller than half the sphere circumference")
                 spacing = max(np.pi / (len(lat) - 1), 2 * np.pi / len(lon))
-                support_factor = 2 if backend == "fft" and "les" in formulations else g_factor
+                support_factor = 2 if backend != "harmonic" and "les" in formulations else g_factor
                 if 2 * support_factor * scale / spacing < 10:
-                    warnings.warn(f"{'H' if support_factor == 2 and backend == 'fft' and 'les' in formulations else 'G'} "
+                    warnings.warn(f"{'H' if support_factor == 2 and backend != 'harmonic' and 'les' in formulations else 'G'} "
                                   "support diameter is below 10 grid spacings; "
                                   "convergence is not guaranteed",
                                   UserWarning, stacklevel=2)
@@ -471,6 +476,12 @@ def _calculate(ds, args):
                     options["quadrature_tolerance"] = tolerance
                 inputs = (np.deg2rad(lat), np.deg2rad(lon), radii[stencil], coord[stencil],
                           None if rho is None else rho[stencil], args.gravity, *fields, scale)
+                if backend == "pairwise":
+                    pairwise = PairwiseMap(*inputs, kernel_relationship=args.kernel_relationship, **options)
+                    result, mass = pairwise.calculate(formulations, decomposition=args.compute_decomposition)
+                    data[ti, zi, si] = np.moveaxis(result, -1, 1)
+                    masses[ti, zi, si] = mass
+                    continue
                 for fi, formulation in enumerate(formulations):
                     if formulation == "increment":
                         increment_result = calculate_increment(
@@ -503,7 +514,7 @@ def _calculate(ds, args):
         resolved_stencil_coordinates=[[float(coord[i]) for i in stencil] for stencil in stencils],
         resolved_stencil_coordinate_unit="m" if args.vertical_coordinate_type == "z" else "Pa",
     )
-    if backend == "fft":
+    if backend in ("fft", "pairwise"):
         resolved_config["quadrature_tolerance"] = tolerance
     out = xr.Dataset(
         {"transfer": (("time", "level", "scale", "formulation", "component", "latitude", "longitude"), cast),

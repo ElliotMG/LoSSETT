@@ -184,6 +184,17 @@ def test_full_backend_benchmarks_match_pairwise_reference(tmp_path, monkeypatch)
                                            rtol=2e-8, atol=1e-14)
                 np.testing.assert_allclose(saved.kernel_mass.values[method_index, row, col], mass,
                                            rtol=0, atol=1e-12)
+        from lossett.calc.spherical_pairwise_filter import PairwiseMap
+        arrays = [baseline.field[name].transpose("pressure", "latitude", "longitude").values
+                  for name in ("u", "v", "w")]
+        promoted = PairwiseMap(
+            baseline.latitude, baseline.longitude, baseline.radii, baseline.pressure, baseline.density,
+            baseline.gravity, *arrays, baseline.scale, coordinate_type="pressure", fluid="anelastic",
+            atmosphere="deep",
+        )
+        values, masses = promoted.calculate(("increment", "les"), decomposition=True)
+        np.testing.assert_allclose(values, saved.transfer.values, rtol=2e-8, atol=1e-14)
+        np.testing.assert_allclose(masses, saved.kernel_mass.values, rtol=0, atol=1e-12)
     fft_dir = tmp_path / "fft"
     monkeypatch.setattr("sys.argv", ["benchmark", "--input", str(source), "--reference", str(reference),
                                     "--output-dir", str(fft_dir), "--support-km", "16000",
