@@ -64,7 +64,7 @@ The [fixed-field driver](../experiments/group_filter/harmonic_fixed_field_conver
 projects a single three-level field once, synthesizes it on nested grids,
 and compares LES and increment transfers at common nodes and six common
 pairwise origins. Its command and limitations are in the
-[main README](../README.md#small-synthetic-benchmark).
+[benchmark documentation](../docs/benchmarks.md#small-synthetic-benchmark).
 
 ## Fixed-input bandwidth sweep
 
