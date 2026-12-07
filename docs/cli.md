@@ -1,9 +1,10 @@
 # Unified command-line interface
 
 The unified interface is under development. The implemented paths are
-the global spherical-harmonic backend and periodic Cartesian FFT backend, with geometric vertical velocity,
+the global spherical-harmonic, spherical longitude-FFT and periodic Cartesian
+FFT backends, with geometric vertical velocity,
 endpoint increments, a standard mollifier H and matched G = H * H by default.
-Both backends also support the same kernel for G and H. The
+All three backends also support the same kernel for G and H. The
 interface accepts planned choices for other backends, kernels, boundaries,
 surface-intersection handling, horizontal-derivative-only diagnostics, pressure velocity,
 potential-temperature levels and midpoint increments, but rejects them with
@@ -25,8 +26,10 @@ python -m lossett.cli \
 
 The output directory must already exist. The command creates `transfer.nc`
 or `transfer.zarr` there and never overwrites an existing output. Inputs must
-already be collocated and in m/s. Spherical input requires a uniform, pole-inclusive, south-to-north
-latitude grid with periodic longitude and no duplicate endpoint. Cartesian input requires uniformly
+already be collocated and in m/s. Spherical harmonics require a uniform, pole-inclusive, south-to-north
+latitude grid with periodic longitude and no duplicate endpoint. Spherical FFT accepts uniformly spaced
+global latitudes in either direction, including grids with no pole row; longitude must be uniformly
+spaced, increasing and periodic without a duplicate endpoint. Cartesian input requires uniformly
 spaced, increasing periodic x and y coordinates in metres, without duplicate endpoints. Filtering
 uses the whole input domain, even if a subdomain of output origins is selected.
 Pressure-coordinate input requires reference density; spherical input also
@@ -35,13 +38,26 @@ The spectral sampling and bandwidth must
 be checked for convergence; choosing the maximum grid bandlimit is not an
 accuracy guarantee. All requested maps are currently held in memory.
 
-With `--horizontal-only horizontal-velocity`, both implemented backends set
+With `--horizontal-only horizontal-velocity`, all implemented backends set
 vertical velocity to zero **before** filtering and calculating transfer, and
 do not read an input vertical-velocity variable. This computes the transfer
 of the horizontal velocity field; it is not the full three-dimensional
 transfer with vertical derivatives selectively omitted. Time and three
 vertical levels are still required, as is `--vertical-velocity-type w`.
 The output records this treatment and the variables actually read.
+
+For spherical calculations, `--backend fft` uses longitude-FFT convolutions
+with the coherent mollifier G for increments and H for LES, and finite-difference
+horizontal derivatives. It accepts both supported vertical-coordinate types,
+fluids and atmosphere modes. Its quadrature is **not row-normalized**: at each
+output origin, `kernel_mass` is the discrete weighted integral of the normalized
+continuous kernel, which should approach one as the grid is refined. Calculations
+fail if its maximum departure from one exceeds `--quadrature-tolerance` (default
+0.01). The mass is reported for G for increments and H for LES; when both are
+requested it has a formulation dimension. A small mass error alone does not
+establish convergence; check both the filtering and derivatives. Changing the
+tolerance does not normalize or improve the quadrature. `--lmax` and `--threads`
+other than 1 are unsupported for this backend.
 
 The Cartesian FFT path accepts height- or pressure-coordinate Boussinesq and
 anelastic inputs. Pressure surfaces are treated as flat reference-height
@@ -142,7 +158,7 @@ not the older harmonic-specific CLI.
 | `--boundary` | `global-sphere` (spherical), `periodic` (Cartesian) | The planned `limited-area` option is not implemented. |
 | `--surface-intersection` | `not-implemented` | No surface-intersection check is performed; `error`, `mask` and `truncate` are reserved but not implemented. |
 | `--horizontal-only` | Off | `horizontal-velocity` sets vertical velocity to zero before calculation; `horizontal-derivatives` is planned and not implemented. |
-| `--backend` | `auto` | Spherical `auto` selects `harmonic`; Cartesian `auto` selects `fft`. Spherical FFT and pairwise are not yet connected. |
+| `--backend` | `auto` | Spherical `auto` selects `harmonic`; Cartesian `auto` selects `fft`. Spherical pairwise is not yet connected. |
 | `--transfer-type` | Required | `increment`, `les`, or `both`. |
 | `--compute-decomposition`, `--no-compute-decomposition` | Off | Include or omit the four components along with the total. |
 | `--output-dtype` | `float32` | Transfer storage type, `float32` or `float64`; computation remains float64. |
@@ -157,8 +173,9 @@ not the older harmonic-specific CLI.
 | `--density-variable` | None | Name of a one-dimensional reference-density variable in kg m-3, mutually exclusive with `--reference-density`. |
 | `--reference-pressure` | None | Input pressure-coordinate value at which `--reference-radius` is specified; required for spherical pressure input. |
 | `--reference-radius` | None | Radius in metres at `--reference-pressure`; required for spherical pressure input. |
-| `--lmax` | Grid maximum | Spherical input harmonic bandlimit; choose and validate explicitly when appropriate. Not supported for Cartesian FFT. |
-| `--threads` | `1` | Positive number of harmonic-transform threads; Cartesian FFT currently requires 1. |
+| `--lmax` | Grid maximum | Spherical harmonic bandlimit; choose and validate explicitly when appropriate. Not supported for FFT backends. |
+| `--threads` | `1` | Positive number of harmonic-transform threads; FFT backends currently require 1. |
+| `--quadrature-tolerance` | `0.01` for spherical FFT | Maximum allowed absolute departure of each unnormalized G or H kernel mass from one. Not supported for other backends. |
 | `--prefilter-history` | Input `prefilter_history` attribute or `unknown` | Description of upstream prefiltering. |
 | `--collocation-history` | Input `collocation_history` attribute or `unknown` | Description of upstream collocation. |
 | `--help` | N/A | Show CLI help. |

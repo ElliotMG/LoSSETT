@@ -97,7 +97,9 @@ def main():
     }
     files = ("benchmarks/fft_scaling.py", "experiments/group_filter/benchmark_fft_map.py",
              "experiments/group_filter/disk_group_fft.py", "experiments/group_filter/fft_increment_split.py",
-             "experiments/group_filter/fft_les_filter.py", "experiments/group_filter/fft_kernel_cache.py")
+             "experiments/group_filter/fft_les_filter.py", "experiments/group_filter/fft_kernel_cache.py",
+             "src/lossett/calc/spherical_fft_kernels.py", "src/lossett/calc/spherical_fft_les_filter.py",
+             "src/lossett/calc/spherical_fft_increment_filter.py")
     summary = {
         "input": str(source), "input_sha256": source_hash, "reference": str(external_reference),
         "reference_sha256": reference_hash, "kernel_cache": None if cache is None else str(cache),

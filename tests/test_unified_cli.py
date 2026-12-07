@@ -156,6 +156,137 @@ def test_spherical_horizontal_velocity_mode_matches_explicit_zero_w(tmp_path, at
         assert "not read" in actual.attrs["velocity_treatment"]
 
 
+@pytest.mark.parametrize("atmosphere", ["shallow", "deep"])
+def test_spherical_fft_les_cli_matches_calculator_and_records_mass(tmp_path, atmosphere):
+    from lossett.calc.spherical_fft_les_filter import calculate_les
+
+    source = tmp_path / "input.nc"
+    ds = _input(source)
+    latitude = np.deg2rad(ds.lat.values)[None, None, :, None]
+    ds["u"].values[:] = np.cos(latitude)
+    ds["v"].values[:] = np.sin(latitude) * np.cos(latitude)
+    ds.to_netcdf(source, mode="w")
+    args = _arguments(source, tmp_path)
+    args[args.index("--transfer-type") + 1] = "les"
+    lmax = args.index("--lmax")
+    del args[lmax:lmax + 2]
+    args += ["--backend", "fft", "--atmosphere", atmosphere, "--quadrature-tolerance", "0.5",
+             "--compute-decomposition", "--output-dtype", "float64", "--subdomain", "-45", "45", "0", "180"]
+    with pytest.warns(UserWarning, match="H support diameter"):
+        main(args)
+    radius = 100. if atmosphere == "shallow" else 102.
+    expected, mass = calculate_les(
+        np.deg2rad(ds.lat), np.deg2rad(ds.lon), [101., 102., 103.], [1., 2., 3.], None, 9.81,
+        *(ds[name].values[1, 1:4] for name in ("u", "v", "w")), 80 / (2 * radius),
+        coordinate_type="height", fluid="boussinesq", atmosphere=atmosphere,
+        shallow_radius=100. if atmosphere == "shallow" else None, quadrature_tolerance=0.5,
+    )
+    with xr.open_dataset(tmp_path / "transfer.nc") as out:
+        rows, cols = slice(2, 7), slice(0, 9)
+        np.testing.assert_allclose(out.transfer.values[0, 0, 0, 0], expected[rows, cols].transpose(2, 0, 1))
+        np.testing.assert_allclose(out.kernel_mass.values[0, 0, 0], mass[rows, cols])
+        assert out.attrs["backend"] == "fft"
+        assert out.attrs["normalization"] == "none"
+        assert json.loads(out.attrs["resolved_config"])["quadrature_tolerance"] == 0.5
+        assert "lmax" not in out.attrs
+
+
+def test_spherical_fft_rejects_harmonic_options(tmp_path):
+    args = _arguments(tmp_path / "input.nc", tmp_path)
+    lmax = args.index("--lmax")
+    del args[lmax:lmax + 2]
+    main(args + ["--backend", "fft", "--validate-config"])
+    with pytest.raises(ValueError, match="lmax"):
+        main(args + ["--backend", "fft", "--lmax", "2", "--validate-config"])
+    with pytest.raises(ValueError, match="quadrature tolerance"):
+        main(args + ["--backend", "fft", "--quadrature-tolerance", "0", "--validate-config"])
+
+
+@pytest.mark.parametrize("atmosphere", ["shallow", "deep"])
+@pytest.mark.parametrize("relationship", ["matched", "same"])
+@pytest.mark.parametrize("formulation", ["increment", "both"])
+def test_spherical_fft_increment_cli_matches_calculator(tmp_path, atmosphere, relationship, formulation):
+    from lossett.calc.spherical_fft_increment_filter import calculate_increment
+
+    source = tmp_path / "input.nc"
+    ds = _input(source)
+    latitude = np.deg2rad(ds.lat.values)[None, None, :, None]
+    vertical = 1 + ds.z.values[None, :, None, None] / 10
+    ds["u"].values[:] = vertical * np.cos(latitude)
+    ds["v"].values[:] = vertical * np.sin(latitude) * np.cos(latitude)
+    ds.to_netcdf(source, mode="w")
+    args = _arguments(source, tmp_path)
+    args[args.index("--transfer-type") + 1] = formulation
+    args[args.index("--support-radii") + 1] = "200"
+    lmax = args.index("--lmax")
+    del args[lmax:lmax + 2]
+    args += ["--backend", "fft", "--atmosphere", atmosphere, "--kernel-relationship", relationship,
+             "--quadrature-tolerance", "0.5", "--compute-decomposition", "--output-dtype", "float64"]
+    main(args)
+    radius = 100. if atmosphere == "shallow" else 102.
+    scale = 200 / ((4 if relationship == "matched" else 2) * radius)
+    expected, mass = calculate_increment(
+        np.deg2rad(ds.lat), np.deg2rad(ds.lon), [101., 102., 103.], [1., 2., 3.], None, 9.81,
+        *(ds[name].values[1, 1:4] for name in ("u", "v", "w")), scale,
+        coordinate_type="height", fluid="boussinesq", atmosphere=atmosphere,
+        shallow_radius=100. if atmosphere == "shallow" else None, quadrature_tolerance=0.5,
+        kernel_relationship=relationship,
+    )
+    with xr.open_dataset(tmp_path / "transfer.nc") as out:
+        np.testing.assert_allclose(out.transfer.sel(formulation="increment").values[0, 0, 0],
+                                   expected.transpose(2, 0, 1))
+        actual_mass = out.kernel_mass.sel(formulation="increment") if formulation == "both" else out.kernel_mass
+        np.testing.assert_allclose(actual_mass.values[0, 0, 0], mass)
+        assert ("formulation" in out.kernel_mass.dims) == (formulation == "both")
+        assert out.kernel_mass.attrs["description"] == "G for increment, H for LES"
+
+
+def test_spherical_fft_pressure_anelastic_horizontal_only_zarr(tmp_path):
+    from lossett.calc.group_increments import hydrostatic_radius
+    from lossett.calc.spherical_fft_increment_filter import calculate_increment
+    from lossett.calc.spherical_fft_les_filter import calculate_les
+
+    source = tmp_path / "input.nc"
+    ds = _input(source).assign_coords(z=[1000., 980., 960., 940., 920.]).rename({"z": "pressure"})
+    ds.pressure.attrs["units"] = "hPa"
+    latitude = np.deg2rad(ds.lat.values)[None, None, :, None]
+    ds["u"].values[:] = np.cos(latitude)
+    ds["v"].values[:] = np.sin(latitude) * np.cos(latitude)
+    ds.drop_vars("w").to_netcdf(source, mode="w")
+    args = _arguments(source, tmp_path)
+    for option, value in (("--fluid", "anelastic"), ("--vertical-coordinate-type", "p"),
+                          ("--vertical-coordinate", "pressure"), ("--levels", "960"),
+                          ("--transfer-type", "both"), ("--support-radii", "8000000"),
+                          ("--base-radius", "6371000")):
+        args[args.index(option) + 1] = value
+    lmax = args.index("--lmax")
+    del args[lmax:lmax + 2]
+    args += ["--backend", "fft", "--horizontal-only", "horizontal-velocity",
+             "--reference-density", "1.2", "1.1", "1.0", "0.9", "0.8",
+             "--reference-pressure", "960", "--reference-radius", "6371000",
+             "--quadrature-tolerance", "0.5", "--output-dtype", "float64", "--output-format", "zarr"]
+    with pytest.warns(UserWarning, match="H support diameter"):
+        main(args)
+    rho = np.array([1.1, 1., 0.9])
+    pressure = np.array([98000., 96000., 94000.])
+    lower_radius = hydrostatic_radius(pressure[1::-1], rho[1::-1], 9.81, 6371000.)[-1]
+    upper_radius = hydrostatic_radius(pressure[1:], rho[1:], 9.81, 6371000.)[-1]
+    zero = np.zeros_like(ds.u.values[1, 1:4])
+    arguments = (np.deg2rad(ds.lat), np.deg2rad(ds.lon), [lower_radius, 6371000., upper_radius],
+                 pressure, rho, 9.81, ds.u.values[1, 1:4], ds.v.values[1, 1:4], zero,
+                 8000000 / (4 * 6371000))
+    options = dict(coordinate_type="pressure", fluid="anelastic",
+                   atmosphere="shallow", shallow_radius=6371000., quadrature_tolerance=0.5)
+    expected_les, mass_les = calculate_les(*arguments, **options)
+    expected_inc, mass_inc = calculate_increment(*arguments, **options)
+    with xr.open_zarr(tmp_path / "transfer.zarr") as out:
+        for name, expected, mass in (("les", expected_les, mass_les), ("increment", expected_inc, mass_inc)):
+            np.testing.assert_allclose(out.transfer.sel(formulation=name).values[0, 0, 0, 0], expected[..., 0])
+            np.testing.assert_allclose(out.kernel_mass.sel(formulation=name).values[0, 0, 0], mass)
+        assert out.attrs["input_variable_names"] == "u, v"
+        assert out.level.attrs["units"] == "Pa"
+
+
 @pytest.mark.parametrize("options, message", [
     (["--boundary", "limited-area"], "global-sphere"),
     (["--vertical-velocity-type", "omega"], "pressure velocity"),

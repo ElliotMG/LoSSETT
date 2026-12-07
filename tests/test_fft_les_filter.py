@@ -10,6 +10,7 @@ from experiments.group_filter.fft_les_filter import (
 from lossett.calc.compute_group_increments import _solid_angles
 from lossett.calc.group_filter import group_filter_shell
 from lossett.calc.group_increments import group_increment_shell, latlon_shell_fields
+from lossett.calc.spherical_fft_les_filter import calculate_les
 
 
 def grid():
@@ -135,3 +136,61 @@ def test_full_fft_map_matches_independent_pairwise_moments():
         expected_masses[1, row, 1:] = expected_masses[1, row, :1]
     np.testing.assert_allclose(actual[1], expected_les, rtol=2e-8, atol=1e-14)
     np.testing.assert_allclose(masses[1], expected_masses[1], rtol=0, atol=2e-10)
+
+
+@pytest.mark.parametrize("atmosphere", ["shallow", "deep"])
+def test_spherical_fft_les_workflow_matches_pairwise(atmosphere):
+    latitude, longitude, points, weights = grid()
+    radii, coordinate = np.array([99., 100., 101.]), np.array([-1., 0., 1.])
+    lat, _ = np.meshgrid(latitude, longitude, indexing="ij")
+    shapes = [(1 + level / 10) * field for level in range(3)
+              for field in (np.cos(lat), np.sin(lat) * np.cos(lat), np.sin(lat))]
+    u, v, w = (np.stack(shapes[i::3]) for i in range(3))
+    options = dict(coordinate_type="height", fluid="anelastic", atmosphere=atmosphere,
+                   shallow_radius=100. if atmosphere == "shallow" else None)
+    rho = np.array([1.2, 1., 0.8])
+    actual, masses = calculate_les(latitude, longitude, radii, coordinate, rho, 9.81, u, v, w, 0.55,
+                                   quadrature_tolerance=100., **options)
+    vectors = np.empty((3, *points.shape))
+    tensors = np.empty(points.shape[:-1] + (3, 3))
+    expected_mass = np.empty_like(masses)
+    for level in range(3):
+        radius = 100. if atmosphere == "shallow" else radii[level]
+        velocity = latlon_shell_fields(latitude, longitude, u[level], v[level], w[level], radius=radius)[1]
+        for row in range(len(latitude)):
+            for col in range(len(longitude)):
+                ref = reference_filter(points, velocity, weights, points[row, col], 0.55)
+                vectors[level, row, col] = ref["vector"]
+                if level == 1:
+                    tensors[row, col] = ref["tensor"]
+                    expected_mass[row, col] = ref["kernel_mass"]
+    expected = reconstruct_les(latitude, longitude, radii, coordinate, rho, 9.81, vectors, tensors, **options)
+    for row in (0, len(latitude) - 1):
+        expected[row, 1:] = expected[row, :1]
+        expected_mass[row, 1:] = expected_mass[row, :1]
+    np.testing.assert_allclose(actual, expected, rtol=2e-8, atol=1e-12)
+    np.testing.assert_allclose(masses, expected_mass, rtol=0, atol=2e-10)
+    with pytest.raises(ArithmeticError, match="kernel mass"):
+        calculate_les(latitude, longitude, radii, coordinate, rho, 9.81, u, v, w, 0.55,
+                      quadrature_tolerance=1e-12, **options)
+
+
+def test_spherical_fft_les_manufactured_flow_converges():
+    from lossett.calc.harmonic_les_filter import calculate_les as harmonic_les
+
+    errors = []
+    for nlat in (17, 33):
+        lat = np.linspace(-np.pi / 2, np.pi / 2, nlat)
+        lon = np.arange(2 * nlat) * 2 * np.pi / (2 * nlat)
+        shape = (3, nlat, len(lon))
+        zeros = np.zeros(shape)
+        v = np.broadcast_to(10 * np.cos(lat)[None, :, None], shape)
+        args = (lat, lon, [99., 100., 101.], [-1., 0., 1.], None, 9.81, zeros, v, zeros, 0.55)
+        options = dict(coordinate_type="height", fluid="boussinesq", atmosphere="shallow", shallow_radius=100.)
+        actual, _ = calculate_les(*args, **options)
+        reference = harmonic_les(*args, lmax=4, **options)[0]
+        selected = np.abs(lat) < np.deg2rad(75)
+        errors.append(np.linalg.norm(actual[selected, :, 0] - reference[selected, :, 0])
+                      / np.linalg.norm(reference[selected, :, 0]))
+    assert errors[0] < 0.01
+    assert errors[1] < errors[0] * 0.3

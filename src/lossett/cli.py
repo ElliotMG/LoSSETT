@@ -73,6 +73,8 @@ def _parser():
     parser.add_argument("--reference-radius", type=float, help="radius at reference pressure, in m")
     parser.add_argument("--lmax", type=int, help="harmonic bandlimit; default is the grid maximum")
     parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument("--quadrature-tolerance", type=float,
+                        help="maximum kernel-mass error for spherical FFT (default 0.01)")
     parser.add_argument("--prefilter-history", help="description of upstream prefiltering")
     parser.add_argument("--collocation-history", help="description of upstream collocation")
     return parser
@@ -151,10 +153,13 @@ def _parse_arguments(argv=None):
 
 def _check_supported(args):
     if args.geometry == "spherical":
-        if args.backend not in ("auto", "harmonic"):
-            raise NotImplementedError("the unified spherical CLI currently supports only the harmonic backend")
+        if args.backend not in ("auto", "harmonic", "fft"):
+            raise NotImplementedError("the spherical pairwise backend is not yet connected")
         if (args.boundary or "global-sphere") != "global-sphere":
-            raise NotImplementedError("the spherical harmonic backend requires global-sphere boundaries")
+            raise NotImplementedError("spherical backends require global-sphere boundaries")
+        if args.backend == "fft":
+            if args.lmax is not None or args.threads != 1:
+                raise ValueError("lmax and transform threads are not supported by the spherical FFT backend")
     else:
         if args.backend not in ("auto", "fft"):
             raise NotImplementedError("the unified Cartesian CLI currently supports only the FFT backend")
@@ -166,6 +171,11 @@ def _check_supported(args):
             raise NotImplementedError("the Cartesian FFT backend requires height or pressure coordinates")
         if args.lmax is not None or args.threads != 1:
             raise ValueError("lmax and transform threads are not supported by the Cartesian FFT backend")
+    if args.quadrature_tolerance is not None:
+        if args.geometry != "spherical" or args.backend != "fft":
+            raise ValueError("quadrature tolerance applies only to spherical FFT")
+        if not np.isfinite(args.quadrature_tolerance) or args.quadrature_tolerance <= 0:
+            raise ValueError("quadrature tolerance must be positive and finite")
     for selected, supported, message in (
         (args.vertical_coordinate_type, ("z", "p"), "theta coordinates"),
         (args.vertical_velocity_type, ("w",), "pressure velocity"),
@@ -393,10 +403,14 @@ def _velocity_inputs(ds, args, xname, yname):
 
 
 def _calculate(ds, args):
-    import ducc0
-
-    from lossett.calc.harmonic_increment_filter import calculate_increment
-    from lossett.calc.harmonic_les_filter import calculate_les
+    backend = "fft" if args.backend == "fft" else "harmonic"
+    if backend == "harmonic":
+        import ducc0
+        from lossett.calc.harmonic_increment_filter import calculate_increment
+        from lossett.calc.harmonic_les_filter import calculate_les
+    else:
+        from lossett.calc.spherical_fft_increment_filter import calculate_increment
+        from lossett.calc.spherical_fft_les_filter import calculate_les
 
     xname = args.x_coordinate or "latitude"
     yname = args.y_coordinate or "longitude"
@@ -412,8 +426,9 @@ def _calculate(ds, args):
     time_indices = _time_indices(ds, args)
     levels, coord, rho, radii, unit = _vertical_reference(ds, args)
     stencils = _stencils(levels, args)
-    lmax = args.lmax if args.lmax is not None else min(len(lat) - 2, (len(lon) - 1) // 2)
-    if args.lmax is None:
+    lmax = (args.lmax if args.lmax is not None else min(len(lat) - 2, (len(lon) - 1) // 2)) \
+        if backend == "harmonic" else None
+    if backend == "harmonic" and args.lmax is None:
         warnings.warn("using the grid's maximum harmonic bandlimit; convergence is not guaranteed", UserWarning)
     raw_scales = np.asarray(args.support_radii or args.representative_lengths, dtype=float)
     if (not np.isfinite(raw_scales).all() or np.any(raw_scales <= 0)
@@ -425,6 +440,9 @@ def _calculate(ds, args):
     components = ("total", "horizontal_isotropic", "horizontal_deviatoric", "vertical_normal", "mixed")
     data = np.empty((len(time_indices), len(stencils), len(supports), len(formulations),
                      len(components) if args.compute_decomposition else 1, len(lat), len(lon)), dtype=float)
+    masses = np.empty((len(time_indices), len(stencils), len(supports), len(formulations), len(lat), len(lon))) \
+        if backend == "fft" else None
+    tolerance = args.quadrature_tolerance if args.quadrature_tolerance is not None else 0.01
     for ti, time_index in enumerate(time_indices):
         for zi, stencil in enumerate(stencils):
             fields = [np.asarray(a.isel({dims[0]: time_index, dims[1]: stencil}).values, dtype=float)
@@ -438,19 +456,35 @@ def _calculate(ds, args):
                 if not 0 < g_factor * scale < np.pi:
                     raise ValueError("mollifier G support must be smaller than half the sphere circumference")
                 spacing = max(np.pi / (len(lat) - 1), 2 * np.pi / len(lon))
-                if 2 * g_factor * scale / spacing < 10:
-                    warnings.warn("G support diameter is below 10 grid spacings; convergence is not guaranteed",
+                support_factor = 2 if backend == "fft" and "les" in formulations else g_factor
+                if 2 * support_factor * scale / spacing < 10:
+                    warnings.warn(f"{'H' if support_factor == 2 and backend == 'fft' and 'les' in formulations else 'G'} "
+                                  "support diameter is below 10 grid spacings; "
+                                  "convergence is not guaranteed",
                                   UserWarning, stacklevel=2)
-                options = dict(lmax=lmax, threads=args.threads,
-                               coordinate_type="height" if args.vertical_coordinate_type == "z" else "pressure",
+                options = dict(coordinate_type="height" if args.vertical_coordinate_type == "z" else "pressure",
                                fluid=args.fluid, atmosphere=args.atmosphere,
                                shallow_radius=args.base_radius if args.atmosphere == "shallow" else None)
+                if backend == "harmonic":
+                    options.update(lmax=lmax, threads=args.threads)
+                else:
+                    options["quadrature_tolerance"] = tolerance
                 inputs = (np.deg2rad(lat), np.deg2rad(lon), radii[stencil], coord[stencil],
                           None if rho is None else rho[stencil], args.gravity, *fields, scale)
                 for fi, formulation in enumerate(formulations):
-                    transfer = (calculate_increment(*inputs, kernel_relationship=args.kernel_relationship,
-                                                    **options) if formulation == "increment"
-                                else calculate_les(*inputs, **options)[0])
+                    if formulation == "increment":
+                        increment_result = calculate_increment(
+                            *inputs, kernel_relationship=args.kernel_relationship, **options
+                        )
+                        if masses is None:
+                            transfer = increment_result
+                        else:
+                            transfer, masses[ti, zi, si, fi] = increment_result
+                    else:
+                        les_result = calculate_les(*inputs, **options)
+                        transfer = les_result[0]
+                        if masses is not None:
+                            masses[ti, zi, si, fi] = les_result[1]
                     data[ti, zi, si, fi] = np.moveaxis(
                         transfer[..., :5 if args.compute_decomposition else 1], -1, 0,
                     )
@@ -463,12 +497,14 @@ def _calculate(ds, args):
     resolved_config.update(
         config=str(Path(args.config).resolve()) if args.config else None,
         input=str(Path(args.input).resolve()), output_dir=str(Path(args.output_dir).resolve()),
-        backend="harmonic", boundary="global-sphere", x_coordinate=xname, y_coordinate=yname,
+        backend=backend, boundary="global-sphere", x_coordinate=xname, y_coordinate=yname,
         vertical_velocity_variable=vname, vertical_unit=unit, lmax=lmax, scale_reference=scale_reference,
         resolved_time_indices=time_indices,
         resolved_stencil_coordinates=[[float(coord[i]) for i in stencil] for stencil in stencils],
         resolved_stencil_coordinate_unit="m" if args.vertical_coordinate_type == "z" else "Pa",
     )
+    if backend == "fft":
+        resolved_config["quadrature_tolerance"] = tolerance
     out = xr.Dataset(
         {"transfer": (("time", "level", "scale", "formulation", "component", "latitude", "longitude"), cast),
          "reference_radius": ("level", [radii[s[1]] for s in stencils]),
@@ -484,17 +520,15 @@ def _calculate(ds, args):
                 "latitude": lat, "longitude": lon},
         attrs={"Conventions": "CF-1.10", "output_schema": "lossett_unified_transfer_v1",
                "geometry": args.geometry, "fluid": args.fluid,
-               "atmosphere": args.atmosphere, "backend": "harmonic", "boundary": "global-sphere",
+               "atmosphere": args.atmosphere, "backend": backend, "boundary": "global-sphere",
                "vertical_coordinate_type": args.vertical_coordinate_type, "vertical_coordinate_name": dims[1],
                "vertical_velocity_type": args.vertical_velocity_type, "base_radius_m": args.base_radius,
                "gravity_m_s-2": args.gravity, "kernel": args.kernel, "kernel_relationship": args.kernel_relationship,
                "increment_position": args.increment_position, "scale_reference": scale_reference,
                "scale_input_type": "support_radius" if args.support_radii is not None else "representative_length",
                "representative_length_definition": "input-reference support radius times representative_factor",
-               "representative_factor": args.representative_factor, "lmax": lmax, "threads": args.threads,
-               "increment_product_analysis_lmax": 3 * lmax, "les_product_analysis_lmax": 2 * lmax,
-               "filtered_moment_lmax": lmax, "normalization": "harmonic response equals one at degree zero",
-               "horizontal_derivatives": "spherical harmonic", "vertical_derivatives": "three-point stencil",
+               "representative_factor": args.representative_factor,
+               "vertical_derivatives": "three-point stencil",
                "component_comparison": "increment and LES components are not generally termwise equivalent",
                "surface_intersection": "not checked; not implemented",
                "time_selection_format": args.time_coord_sel_format,
@@ -507,15 +541,30 @@ def _calculate(ds, args):
                "prefilter_history": args.prefilter_history or str(ds.attrs.get("prefilter_history", "unknown")),
                "collocation_history": args.collocation_history or str(ds.attrs.get("collocation_history", "unknown")),
                "software_version": package_version, "software_revision": revision, "software_worktree": state,
-               "ducc0_version": ducc0.__version__,
                "input_variable_names": ", ".join((args.u_variable, args.v_variable)
                                                   if args.horizontal_only == "horizontal-velocity"
                                                   else (args.u_variable, args.v_variable, vname)),
                "input_horizontal_coordinate_names": ", ".join((xname, yname)),
                "input_vertical_unit": unit,
                "resolved_config": json.dumps(resolved_config, sort_keys=True, allow_nan=False),
-               "limitations": "nominal compact support before spectral truncation; convergence is not guaranteed"},
+               "limitations": ("nominal compact support before spectral truncation; convergence is not guaranteed"
+                               if backend == "harmonic" else
+                               "finite grid quadrature and finite-difference derivatives; convergence is not guaranteed")},
     )
+    if backend == "harmonic":
+        out.attrs.update(lmax=lmax, threads=args.threads, increment_product_analysis_lmax=3 * lmax,
+                         les_product_analysis_lmax=2 * lmax, filtered_moment_lmax=lmax,
+                         normalization="harmonic response equals one at degree zero",
+                         horizontal_derivatives="spherical harmonic", ducc0_version=ducc0.__version__)
+    else:
+        out.attrs.update(normalization="none", horizontal_derivatives="finite difference",
+                         quadrature_tolerance=tolerance)
+        if len(formulations) == 1:
+            out["kernel_mass"] = (("time", "level", "scale", "latitude", "longitude"), masses[..., 0, :, :])
+        else:
+            out["kernel_mass"] = (("time", "level", "scale", "formulation", "latitude", "longitude"), masses)
+        out.kernel_mass.attrs.update(units="1", long_name="unnormalized kernel quadrature mass",
+                                     description="G for increment, H for LES")
     if args.reference_pressure is not None:
         out.attrs["reference_pressure_input_value"] = args.reference_pressure
         out.attrs["reference_radius_at_pressure_m"] = args.reference_radius
