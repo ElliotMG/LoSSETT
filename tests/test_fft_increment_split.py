@@ -84,7 +84,7 @@ def test_spherical_fft_increment_manufactured_flow_converges(relationship):
         args = (lat, lon, [99., 100., 101.], [-1., 0., 1.], None, 9.81, zeros, v, zeros, 0.35)
         options = dict(coordinate_type="height", fluid="boussinesq", atmosphere="shallow",
                        shallow_radius=100., kernel_relationship=relationship)
-        actual, _ = calculate_increment(*args, **options)
+        actual, _ = calculate_increment(*args, quadrature_tolerance=0.02, **options)
         reference = harmonic_increment(*args, lmax=4, **options)
         selected = np.abs(lat) < np.deg2rad(75)
         errors.append(np.linalg.norm(actual[selected, :, 0] - reference[selected, :, 0])
