@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from tools import prepare_era5_tutorial
 from tools.prepare_era5_tutorial import GRAVITY, RD, VARIABLES, coarsen_for_tutorial, prepare
 
 
@@ -58,14 +59,51 @@ def test_prepare_era5_computes_float32_inputs_in_float64(snapshot):
     np.testing.assert_allclose(output.w.values[0, 0, 100, 100], expected, rtol=0, atol=1e-14)
 
 
-def test_tutorial_coarsening_low_passes_before_sampling(snapshot):
+@pytest.mark.parametrize("spacing,nlat,nlon", [(0.5, 361, 720), (1.0, 181, 360), (2.0, 91, 180)])
+def test_tutorial_coarsening_low_passes_before_sampling(snapshot, spacing, nlat, nlon):
     prepared = prepare(snapshot)
     lat = np.deg2rad(prepared.latitude.values)
     lon = np.deg2rad(prepared.longitude.values)
-    prepared.w.values[:] += np.cos(lat[:, None])**100 * np.cos(100 * lon[None, :])
-    coarse = coarsen_for_tutorial(prepared)
-    assert coarse.sizes["latitude"] == 91 and coarse.sizes["longitude"] == 180
+    prepared.w.values[:] += np.cos(lat[:, None])**400 * np.cos(400 * lon[None, :])
+    coarse = coarsen_for_tutorial(prepared, spacing)
+    assert coarse.sizes["latitude"] == nlat and coarse.sizes["longitude"] == nlon
     np.testing.assert_allclose(coarse.w, 1, atol=1e-12)
     np.testing.assert_allclose(coarse.u, 0, atol=1e-12)
     np.testing.assert_array_equal(coarse.reference_density, prepared.reference_density)
-    assert coarse.attrs["filter_stop_degree"] < 100
+    assert coarse.attrs["filter_stop_degree"] < 400
+    assert coarse.attrs["horizontal_grid_spacing_degrees"] == spacing
+
+
+def test_tutorial_native_grid_is_not_filtered(snapshot):
+    prepared = prepare(snapshot)
+    result = coarsen_for_tutorial(prepared, 0.25)
+    np.testing.assert_array_equal(result.w, prepared.w)
+    assert result.sizes["latitude"] == 721 and result.sizes["longitude"] == 1440
+    assert result.attrs["horizontal_grid_spacing_degrees"] == 0.25
+    assert "filter_stop_degree" not in result.attrs
+
+
+@pytest.mark.parametrize("arguments,expected", [
+    ([], 1.0), (["--grid-spacing", "0.25"], 0.25),
+    (["--grid-spacing", "0.5"], 0.5), (["--grid-spacing", "1.0"], 1.0),
+    (["--coarsen"], 2.0),
+])
+def test_tutorial_cli_selects_grid(monkeypatch, tmp_path, snapshot, arguments, expected):
+    selected_spacings = []
+    monkeypatch.setattr(prepare_era5_tutorial.xr, "open_dataset", lambda path: snapshot)
+    monkeypatch.setattr(prepare_era5_tutorial, "prepare", lambda selected: xr.Dataset(
+        attrs={"negative_humidity_count": 0, "reference_radius_m": 1.0}))
+    monkeypatch.setattr(prepare_era5_tutorial, "coarsen_for_tutorial",
+                        lambda prepared, spacing: selected_spacings.append(spacing) or prepared)
+    monkeypatch.setattr("sys.argv", ["prepare_era5_tutorial", "--raw-input", "cached.nc",
+                                    "--output", str(tmp_path / "out.nc"), *arguments])
+    prepare_era5_tutorial.main()
+    assert selected_spacings == [expected]
+
+
+def test_tutorial_cli_rejects_unsupported_grid(monkeypatch, tmp_path):
+    monkeypatch.setattr("sys.argv", ["prepare_era5_tutorial", "--output", str(tmp_path / "out.nc"),
+                                    "--grid-spacing", "0.75"])
+    with pytest.raises(SystemExit) as exc:
+        prepare_era5_tutorial.main()
+    assert exc.value.code == 2

@@ -87,9 +87,19 @@ def prepare(selected):
     )
 
 
-def coarsen_for_tutorial(prepared):
-    """Low-pass and resample the prepared 0.25-degree field to 2 degrees."""
-    coarse = prepared.isel(latitude=slice(None, None, 8), longitude=slice(None, None, 8)).copy(deep=True)
+def coarsen_for_tutorial(prepared, spacing=2.0):
+    """Prepare a tutorial grid, filtering before any coarser resampling."""
+    if spacing not in (0.25, 0.5, 1.0, 2.0):
+        raise ValueError("grid spacing must be 0.25, 0.5, 1.0 or 2.0 degrees")
+    if spacing == 0.25:
+        native = prepared.copy(deep=False)
+        native.attrs.update({
+            "horizontal_grid_spacing_degrees": spacing,
+            "horizontal_grid_preparation": "native 0.25-degree grid; no spectral taper or resampling",
+        })
+        return native
+    step = int(spacing / 0.25)
+    coarse = prepared.isel(latitude=slice(None, None, step), longitude=slice(None, None, step)).copy(deep=True)
     target = {"tutorial": (coarse.latitude.values, coarse.longitude.values)}
     for level in range(prepared.sizes["pressure"]):
         source = prepared.isel(time=0, pressure=level)
@@ -100,7 +110,8 @@ def coarsen_for_tutorial(prepared):
         for name, value in zip(("u", "v", "w"), filtered["tutorial"]):
             coarse[name].values[0, level] = value
     coarse.attrs.update({
-        "horizontal_grid_preparation": "2-degree grid; spherical-harmonic cosine taper before resampling",
+        "horizontal_grid_spacing_degrees": spacing,
+        "horizontal_grid_preparation": f"{spacing:g}-degree grid; spherical-harmonic cosine taper before resampling",
         "filter_pass_degree": limits["tutorial"][0],
         "filter_stop_degree": limits["tutorial"][1],
     })
@@ -112,7 +123,11 @@ def main():
     parser.add_argument("--time", default="2020-09-01T00:00:00", help="exact UTC hour in ARCO-ERA5")
     parser.add_argument("--output", type=Path, required=True, help="new NetCDF input file")
     parser.add_argument("--raw-input", type=Path, help="reuse a previously saved ARCO-ERA5 subset")
-    parser.add_argument("--coarsen", action="store_true", help="low-pass and resample to a 2-degree grid")
+    grid = parser.add_mutually_exclusive_group()
+    grid.add_argument("--grid-spacing", type=float, choices=(0.25, 0.5, 1.0, 2.0), default=1.0,
+                      help="output grid spacing in degrees (default: 1.0); 0.25 retains the native grid")
+    grid.add_argument("--coarsen", action="store_const", const=2.0, dest="grid_spacing",
+                      help="legacy shortcut for --grid-spacing 2.0")
     args = parser.parse_args()
     timestamp = np.datetime64(args.time, "ns")
     if np.isnat(timestamp):
@@ -129,8 +144,7 @@ def main():
                 raise ValueError("cached data do not match the requested time")
             selected = source[list(VARIABLES)].sel(level=LEVELS).load()
     prepared = prepare(selected)
-    if args.coarsen:
-        prepared = coarsen_for_tutorial(prepared)
+    prepared = coarsen_for_tutorial(prepared, args.grid_spacing)
     prepared.to_netcdf(args.output, mode="x")
     print(f"Prepared {args.output}; negative humidity values clipped: "
           f"{prepared.attrs['negative_humidity_count']}; "

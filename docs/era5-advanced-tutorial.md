@@ -1,10 +1,10 @@
 # Advanced ERA5 tutorial: physics choices and decomposition
 
 This example builds on the [introductory tutorial](era5-tutorial.md) and its
-`era5_input_2deg.nc` and `era5.toml` files. It compares fluid and atmosphere
-approximations and explores the four-part decomposition. Run from the checkout
-root; all four calculations use the coarse global input even though only a
-regional window is saved.
+prepared input and `era5.toml` files. It compares fluid and atmosphere
+approximations, explores the four-part decomposition and demonstrates
+horizontal-velocity-only transfer. Run from the checkout root; all calculations
+use the chosen global input grid even though only a regional window is saved.
 
 The ERA5 preparation assumptions still apply: the converted geometric velocity
 is approximate, pressure surfaces are reference-radius spheres, and the
@@ -127,6 +127,40 @@ plt.show()
 ```
 
 Repeat with `formulation="increment"` to inspect the increment decomposition.
+
+## Compare horizontal-velocity-only transfer
+
+Run another shallow anelastic case with the same input, scale and output
+region as `era5_shallow_anelastic`:
+
+```bash
+run_case era5_horizontal_velocity --atmosphere shallow --fluid anelastic \
+  --horizontal-only horizontal-velocity
+```
+
+This sets vertical velocity to zero **before** filtering and computing the
+transfer; it does not read the input vertical-velocity variable. It computes
+transfer for the horizontal velocity field, not the full three-dimensional
+transfer with vertical derivatives selectively omitted. Three vertical levels
+and `vertical_velocity_type = "w"` are still required. The distinct
+`horizontal-derivatives` option is not implemented.
+
+Compare the two diagnostics without interpreting their difference as an error:
+
+```python
+with xr.open_dataset("era5_horizontal_velocity/transfer.nc") as ds:
+    print("Horizontal-only mode:", ds.attrs["horizontal_only"])
+    horizontal = ds.transfer.sel(component="total", scale=2000000).load()
+
+full, horizontal = xr.align(
+    total("era5_shallow_anelastic/transfer.nc"), horizontal, join="exact"
+)
+for formulation in ("increment", "les"):
+    difference = (full - horizontal).sel(formulation=formulation)
+    print(formulation, "full minus horizontal-velocity-only max:",
+          float(abs(difference).max()), "m² s⁻³")
+```
+
 Use the [CLI reference](cli.md) for other backends, kernel relationships,
 selection options and limitations. Check grid, bandwidth, filter-scale and
 vertical-stencil convergence before interpreting the differences.

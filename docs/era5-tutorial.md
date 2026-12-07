@@ -3,8 +3,9 @@
 This example downloads one public [ARCO-ERA5](https://github.com/google-research/arco-era5)
 snapshot and calculates local transfer at 200 hPa. It uses 00 UTC on
 1 September 2020 and the 150, 200 and 250 hPa levels for the vertical
-stencil. To keep the example quick, the 0.25° data are low-pass filtered and
-resampled to a global 2° grid. The default CLI path
+stencil. By default, the 0.25° data are low-pass filtered and
+resampled to a global 1° grid. You can instead choose 0.5° or the native
+0.25° grid; finer grids require more time and memory. The default CLI path
 is spherical harmonics with a shallow atmosphere, matched mollifiers and
 float32 output.
 
@@ -16,8 +17,13 @@ used by fsspec in your chosen Python environment:
 
 ```bash
 pip install -e '.[harmonic]' aiohttp
-python -m tools.prepare_era5_tutorial --coarsen --output era5_input_2deg.nc
+python -m tools.prepare_era5_tutorial --grid-spacing 1.0 --output era5_input_1deg.nc
 ```
+
+Change `--grid-spacing` to `0.5` or `0.25` and choose a matching output
+filename to use a finer grid. The helper also accepts `2.0`; its legacy
+`--coarsen` option selects that grid. Update `input` in the TOML below to
+match the chosen filename.
 
 The helper reads the anonymous public Zarr store over HTTPS. This downloads
 multiple pressure-level variables; the first run may take time. It refuses to
@@ -40,11 +46,13 @@ The anelastic reference-density profile and 150 hPa reference radius use a US
 Standard Atmosphere, **not** ERA5 geopotential or density. The spherical pressure
 surfaces are reference-radius spheres, not actual sloping pressure surfaces.
 These choices are for a reproducible example, not a fully terrain-aware
-atmospheric budget. Before resampling, a spherical-harmonic cosine taper
+atmospheric budget. Before resampling to a coarser grid, a spherical-harmonic cosine taper
 removes high-degree velocity structure; the input file records its pass and
-stop degrees. The resulting coarse field is intended to demonstrate the CLI,
-not establish scientifically converged transfers. The input records these
-assumptions.
+stop degrees. The native 0.25° option uses neither taper nor resampling.
+Different grids therefore also have different input bandwidths: differences
+between their transfers are not solely numerical grid effects. These fields
+are intended to demonstrate the CLI, not establish scientifically converged
+transfers. The input records these assumptions and the grid spacing.
 
 ## Configure and run
 
@@ -54,7 +62,7 @@ are relative to the **working directory**, not the file itself.
 
 ```toml
 config_version = 1
-input = "era5_input_2deg.nc"
+input = "era5_input_1deg.nc"
 output_dir = "era5_default"
 geometry = "spherical"
 fluid = "anelastic"
@@ -140,7 +148,8 @@ These longitude bounds use the input's 0–360° convention: 230–330°E is
 subdomain across the 0° meridian.
 
 The [advanced tutorial](era5-advanced-tutorial.md) compares Boussinesq and
-anelastic fluids, shallow and deep atmospheres, and the four components.
+anelastic fluids, shallow and deep atmospheres, the four components, and
+the horizontal-velocity-only diagnostic.
 See the [CLI reference](cli.md) for all options and backend-specific
 limitations. Always check grid, spectral-bandwidth, filter-scale and
 vertical-stencil convergence; one successful calculation does not establish
