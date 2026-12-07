@@ -86,7 +86,7 @@ def test_cartesian_cli_matches_direct_periodic_sums(tmp_path, fluid, output_form
 @pytest.mark.parametrize("options, message", [
     (["--boundary", "global-sphere"], "periodic boundaries"),
     (["--backend", "harmonic"], "only the FFT backend"),
-    (["--vertical-coordinate-type", "p"], "requires height coordinates"),
+    (["--vertical-coordinate-type", "theta"], "height or pressure coordinates"),
     (["--atmosphere", "deep"], "not applicable"),
     (["--lmax", "3"], "not supported"),
 ])
@@ -130,3 +130,58 @@ def test_cartesian_les_defaults_and_representative_lengths(tmp_path):
         np.testing.assert_array_equal(out.h_support_radius, [2.])
         np.testing.assert_array_equal(out.g_support_radius, [4.])
         np.testing.assert_array_equal(out.representative_length, [4.])
+
+
+@pytest.mark.parametrize("fluid", ["boussinesq", "anelastic"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("unit", ["Pa", "hPa"])
+def test_cartesian_pressure_coordinate_chain_rule(tmp_path, fluid, reverse, unit):
+    height_path, pressure_path = tmp_path / "height.nc", tmp_path / "pressure.nc"
+    _input(height_path)
+    with xr.open_dataset(height_path) as opened:
+        pressure = opened.load().assign_coords(height=[1001., 1000., 999.]).rename({"height": "pressure"})
+    if unit == "Pa":
+        pressure = pressure.assign_coords(pressure=pressure.pressure * 100)
+    pressure.pressure.attrs["units"] = unit
+    if reverse:
+        pressure = pressure.isel(pressure=slice(None, None, -1))
+    pressure.to_netcdf(pressure_path)
+    height_dir, pressure_dir = tmp_path / "height", tmp_path / "pressure"
+    height_dir.mkdir()
+    pressure_dir.mkdir()
+    rho = np.array([10., 10., 10.]) if fluid == "boussinesq" else 10 * np.exp([0.2, 0., -0.2])
+    common = ["--fluid", fluid, "--gravity", "10"]
+    height_args = _args(height_path, height_dir) + common + ["--reference-density", *(str(r) for r in rho)]
+    pressure_rho = rho[::-1] if reverse else rho
+    pressure_args = _args(pressure_path, pressure_dir) + common + [
+        "--vertical-coordinate-type", "p", "--vertical-coordinate", "pressure",
+        "--levels", "100000" if unit == "Pa" else "1000",
+        "--reference-density", *(str(r) for r in pressure_rho),
+    ]
+    with pytest.warns(UserWarning, match="support diameter"):
+        main(height_args)
+    with pytest.warns(UserWarning, match="support diameter"):
+        main(pressure_args)
+    with xr.open_dataset(height_dir / "transfer.nc") as height, xr.open_dataset(pressure_dir / "transfer.nc") as pres:
+        np.testing.assert_allclose(pres.transfer, height.transfer, rtol=0, atol=3e-15)
+        assert pres.level.attrs["units"] == "Pa"
+        resolved = json.loads(pres.attrs["resolved_config"])
+        assert resolved["vertical_unit"] == unit
+        assert resolved["resolved_stencil_coordinate_unit"] == "Pa"
+
+
+def test_cartesian_pressure_requires_density_and_rejects_nonpositive_pressure(tmp_path):
+    source = tmp_path / "pressure.nc"
+    _input(source)
+    args = _args(source, tmp_path) + ["--vertical-coordinate-type", "p"]
+    with pytest.raises(ValueError, match="reference density is required"):
+        main(args + ["--validate-config"])
+    with pytest.raises(ValueError, match="only to spherical"):
+        main(args + ["--reference-density", "10", "--reference-radius", "100",
+                     "--validate-config"])
+    with xr.open_dataset(source) as opened:
+        ds = opened.load().assign_coords(height=[-1., 0., 1.])
+    ds.height.attrs["units"] = "Pa"
+    ds.to_netcdf(source, mode="w")
+    with pytest.raises(ValueError, match="pressure coordinate values must be positive"):
+        main(args + ["--reference-density", "10"])

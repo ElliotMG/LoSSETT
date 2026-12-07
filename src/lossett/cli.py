@@ -162,8 +162,8 @@ def _check_supported(args):
             raise NotImplementedError("the Cartesian FFT backend requires periodic boundaries")
         if args.atmosphere != "shallow":
             raise NotImplementedError("deep atmosphere is not applicable to the Cartesian FFT backend")
-        if args.vertical_coordinate_type != "z":
-            raise NotImplementedError("the Cartesian FFT backend currently requires height coordinates")
+        if args.vertical_coordinate_type not in ("z", "p"):
+            raise NotImplementedError("the Cartesian FFT backend requires height or pressure coordinates")
         if args.lmax is not None or args.threads != 1:
             raise ValueError("lmax and transform threads are not supported by the Cartesian FFT backend")
     for selected, supported, message in (
@@ -193,10 +193,14 @@ def _check_supported(args):
         args.reference_density is None and args.density_variable is None
     ):
         raise ValueError("reference density is required for anelastic or pressure-coordinate calculations")
-    if args.vertical_coordinate_type == "p" and (
+    if args.geometry == "spherical" and args.vertical_coordinate_type == "p" and (
         args.reference_pressure is None or args.reference_radius is None
     ):
         raise ValueError("pressure coordinates require --reference-pressure and --reference-radius")
+    if args.geometry == "cartesian" and (
+        args.reference_pressure is not None or args.reference_radius is not None
+    ):
+        raise ValueError("reference pressure and radius apply only to spherical pressure coordinates")
     if args.vertical_coordinate_type == "z" and (
         args.reference_pressure is not None or args.reference_radius is not None
     ):
@@ -308,6 +312,10 @@ def _vertical_reference(ds, args):
         if args.reference_pressure is not None or args.reference_radius is not None:
             raise ValueError("reference pressure and radius apply only to pressure coordinates")
         radii = args.base_radius + physical if args.geometry == "spherical" else None
+    elif args.geometry == "cartesian":
+        if np.any(physical <= 0):
+            raise ValueError("pressure coordinate values must be positive")
+        radii = None
     else:
         if args.reference_pressure is None or args.reference_radius is None:
             raise ValueError("pressure coordinates require --reference-pressure and --reference-radius")
@@ -590,9 +598,10 @@ def _calculate_cartesian(ds, args):
             gradient = np.empty(velocity.shape + (3,))
             gradient[..., 0] = np.fft.ifft2(1j * waves[0][:, None, None] * transform, axes=(0, 1)).real
             gradient[..., 1] = np.fft.ifft2(1j * waves[1][None, :, None] * transform, axes=(0, 1)).real
-            gradient[..., 2] = np.gradient(fields, coord[stencil], axis=0, edge_order=2)[1]
+            factor = -rho[stencil[1]] * args.gravity if args.vertical_coordinate_type == "p" else 1.
+            gradient[..., 2] = np.gradient(fields, coord[stencil], axis=0, edge_order=2)[1] * factor
             density_log_gradient = (np.gradient(np.log(rho[stencil]), coord[stencil], edge_order=2)[1]
-                                    if args.fluid == "anelastic" else 0.)
+                                    * factor if args.fluid == "anelastic" else 0.)
             for si, (h_kernel, g_kernel) in enumerate(kernels):
                 for fi, formulation in enumerate(formulations):
                     if formulation == "increment":
@@ -619,7 +628,7 @@ def _calculate_cartesian(ds, args):
         vertical_velocity_variable=vname, vertical_unit=unit, scale_reference=scale_reference,
         resolved_time_indices=time_indices,
         resolved_stencil_coordinates=[[float(coord[i]) for i in stencil] for stencil in stencils],
-        resolved_stencil_coordinate_unit="m",
+        resolved_stencil_coordinate_unit="m" if args.vertical_coordinate_type == "z" else "Pa",
     )
     out = xr.Dataset(
         {"transfer": (("time", "level", "scale", "formulation", "component", "x", "y"), cast),
@@ -632,7 +641,8 @@ def _calculate_cartesian(ds, args):
                 "component": list(components if args.compute_decomposition else components[:1]), "x": x, "y": y},
         attrs={"Conventions": "CF-1.10", "output_schema": "lossett_unified_transfer_v1",
                "geometry": "cartesian", "fluid": args.fluid, "atmosphere": "shallow",
-               "backend": "fft", "boundary": "periodic", "vertical_coordinate_type": "z",
+               "backend": "fft", "boundary": "periodic",
+               "vertical_coordinate_type": args.vertical_coordinate_type,
                "vertical_coordinate_name": dims[1], "vertical_velocity_type": args.vertical_velocity_type,
                "gravity_m_s-2": args.gravity, "kernel": args.kernel, "kernel_relationship": args.kernel_relationship,
                "increment_position": args.increment_position, "scale_reference": scale_reference,
@@ -640,7 +650,7 @@ def _calculate_cartesian(ds, args):
                "representative_length_definition": "input-reference support radius times representative_factor",
                "representative_factor": args.representative_factor,
                "normalization": "unit discrete mass", "horizontal_derivatives": "periodic FFT; Nyquist derivative zero",
-               "vertical_derivatives": "three-point velocity and log-density stencil",
+               "vertical_derivatives": "three-point velocity and log-density stencil; pressure uses dp/dz=-rho*g",
                "component_comparison": "increment and LES components are not generally termwise equivalent",
                "surface_intersection": "not checked; not implemented",
                "time_selection_format": args.time_coord_sel_format, "input_time_indices": ", ".join(map(str, time_indices)),
@@ -658,9 +668,11 @@ def _calculate_cartesian(ds, args):
         out["reference_density"] = (("level", "stencil"), np.array([rho[s] for s in stencils]))
         out.reference_density.attrs["units"] = "kg m-3"
     out.transfer.attrs.update(units="m2 s-3", long_name="local kinetic-energy transfer")
-    out.level.attrs.update(units="m", standard_name="height", positive="up")
-    for name in ("stencil_coordinate", "scale", "g_support_radius", "h_support_radius",
-                 "representative_length", "x", "y"):
+    out.level.attrs.update(units="m" if args.vertical_coordinate_type == "z" else "Pa",
+                           standard_name="height" if args.vertical_coordinate_type == "z" else "air_pressure",
+                           positive="up" if args.vertical_coordinate_type == "z" else "down")
+    out.stencil_coordinate.attrs["units"] = out.level.attrs["units"]
+    for name in ("scale", "g_support_radius", "h_support_radius", "representative_length", "x", "y"):
         out[name].attrs["units"] = "m"
     if args.subdomain is not None:
         xmin, xmax, ymin, ymax = args.subdomain

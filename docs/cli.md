@@ -28,14 +28,16 @@ already be collocated and in m/s. Spherical input requires a uniform, pole-inclu
 latitude grid with periodic longitude and no duplicate endpoint. Cartesian input requires uniformly
 spaced, increasing periodic x and y coordinates in metres, without duplicate endpoints. Filtering
 uses the whole input domain, even if a subdomain of output origins is selected.
-Pressure-coordinate input requires reference density and an explicitly anchored
-hydrostatic pressure-radius profile; Cartesian pressure coordinates are not yet supported.
+Pressure-coordinate input requires reference density; spherical input also
+requires an explicitly anchored hydrostatic pressure-radius profile.
 The spectral sampling and bandwidth must
 be checked for convergence; choosing the maximum grid bandlimit is not an
 accuracy guarantee. All requested maps are currently held in memory.
 
-The Cartesian FFT path accepts height-coordinate Boussinesq and anelastic
-inputs. It uses a discretely normalized sampled mollifier H and its periodic
+The Cartesian FFT path accepts height- or pressure-coordinate Boussinesq and
+anelastic inputs. Pressure surfaces are treated as flat reference-height
+surfaces; vertical derivatives use the hydrostatic reference relation
+`dp/dz = -rho_0*g`, without a pressure-radius anchor. It uses a discretely normalized sampled mollifier H and its periodic
 discrete convolution G = H * H. G's nominal support must be smaller than half
 each periodic domain length. Derivatives are horizontal FFT derivatives with
 zero Nyquist derivative and three-point vertical derivatives of velocity and
@@ -109,7 +111,7 @@ not the older harmonic-specific CLI.
 | `--fluid` | Required | `boussinesq` or `anelastic`. Anelastic requires a reference density profile. |
 | `--atmosphere` | `shallow` | `shallow` or `deep`; spherical shallow uses the base radius for the horizontal metric and omits the deep-atmosphere curvature terms. Cartesian supports only shallow. |
 | `--base-radius` | 6371000 | Base spherical radius in metres. Height is measured from this sphere. |
-| `--vertical-coordinate-type` | Required | `z`, `p`, or planned `theta`; Cartesian currently requires `z`. |
+| `--vertical-coordinate-type` | Required | `z`, `p`, or planned `theta`. |
 | `--vertical-coordinate` | Required | Input vertical coordinate and dimension name. |
 | `--vertical-unit` | Input metadata | `m`, `Pa` or `hPa`, as appropriate; required when input units are missing and must agree when present. |
 | `--levels` | Required | One or more exact input coordinate values at which output is requested, in input units. |
@@ -141,8 +143,8 @@ not the older harmonic-specific CLI.
 | `--representative-factor` | `1` | Representative length divided by the nominal support radius of the selected reference kernel. This is a declared convention, not a measured peak. |
 | `--reference-density` | None | One constant density or one per input vertical level, in kg m-3. |
 | `--density-variable` | None | Name of a one-dimensional reference-density variable in kg m-3, mutually exclusive with `--reference-density`. |
-| `--reference-pressure` | None | Input pressure-coordinate value at which `--reference-radius` is specified; required for pressure input. |
-| `--reference-radius` | None | Radius in metres at `--reference-pressure`; required for pressure input. |
+| `--reference-pressure` | None | Input pressure-coordinate value at which `--reference-radius` is specified; required for spherical pressure input. |
+| `--reference-radius` | None | Radius in metres at `--reference-pressure`; required for spherical pressure input. |
 | `--lmax` | Grid maximum | Spherical input harmonic bandlimit; choose and validate explicitly when appropriate. Not supported for Cartesian FFT. |
 | `--threads` | `1` | Positive number of harmonic-transform threads; Cartesian FFT currently requires 1. |
 | `--prefilter-history` | Input `prefilter_history` attribute or `unknown` | Description of upstream prefiltering. |
