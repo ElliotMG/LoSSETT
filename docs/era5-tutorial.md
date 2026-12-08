@@ -72,13 +72,33 @@ were:
 | 1000 km | 32.1% | 4.1% |
 | 2000 km | 32.0% | 1.2% |
 
+In a second experiment using the native grid, input degrees 359 and 719,
+calculation degree 719 and the same level and stencil, the global
+area-weighted RMS differences were:
+
+| UTC | G support (km) | Increment total | Increment mixed | Increment rest | LES total | LES mixed | LES rest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 00 | 1000 | 9.87% | 9.92% | 1.19% | 0.214% | 0.208% | 0.0735% |
+| 00 | 2000 | 8.19% | 8.20% | 0.565% | 0.0690% | 0.0641% | 0.0285% |
+| 06 | 1000 | 9.75% | 9.80% | 1.22% | 0.225% | 0.195% | 0.112% |
+| 06 | 2000 | 7.66% | 7.68% | 0.601% | 0.0711% | 0.0606% | 0.0356% |
+| 12 | 1000 | 11.20% | 11.42% | 1.24% | 0.258% | 0.258% | 0.0625% |
+| 12 | 2000 | 8.56% | 8.57% | 0.558% | 0.0829% | 0.0790% | 0.0228% |
+
+Each entry is divided by the degree-719 **total** RMS for the same
+formulation, time and scale. “Rest” is the combined map of the
+horizontal-isotropic, horizontal-deviatoric and vertical-normal components.
+The mixed difference dominated the increment difference in these cases.
+The mixed and rest RMS differences do not add to the total RMS difference:
+their maps can reinforce or cancel.
+
 These are map-difference RMS ratios, not pointwise errors or error estimates.
-The increment difference was dominated by the mixed component in this case.
-This was one snapshot; degree 255 is a comparison reference, not proven
-converged, and the result does not establish a general ordering of the two
-diagnostics. The experiment used sharp spectral cutoffs, not the tutorial's
-cosine-tapered grids, so the percentages are **not** direct estimates of the
-error from choosing 1° instead of 0.25°. See the reproducible
+The three snapshots are from one day, one level and one pressure stencil.
+Degree 255 or 719 is a comparison reference, not proven converged, and these
+cases do not establish a general ordering of the diagnostics. Both
+experiments used sharp spectral cutoffs, not the tutorial's cosine-tapered
+grids, so the percentages are **not** direct estimates of the error from
+choosing 1° instead of 0.25°. See the reproducible
 [input-bandwidth benchmark](../benchmarks/README.md#input-information-bandwidth-sweep).
 
 Vertical sampling matters too. For the same snapshot at 1000 km support,

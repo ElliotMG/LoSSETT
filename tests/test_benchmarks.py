@@ -11,6 +11,9 @@ from benchmarks.cartesian_performance import main as cartesian_performance
 from benchmarks.fft_scaling import main as fft_scaling
 from benchmarks.harmonic_bandwidth import main as bandwidth_sweep
 from benchmarks.harmonic_input_bandwidth import main as input_bandwidth_sweep
+from benchmarks.summarize_bandwidth_components import (
+    main as summarize_bandwidth_components, single_shell, summarize_components,
+)
 from benchmarks.harmonic_scaling import main as harmonic_scaling
 from benchmarks.harmonic_vertical import main as vertical_sweep
 from benchmarks.pairwise_scaling import main as pairwise_scaling
@@ -159,6 +162,22 @@ def test_input_bandwidth_sweep_uses_one_source_and_fixed_cli_grid(tmp_path, monk
     assert np.max(high["difference_from_highest"]["2000"]["global"]["max_abs"]) == 0
     with pytest.raises(FileExistsError):
         input_bandwidth_sweep()
+    component_report = tmp_path / "components.json"
+    monkeypatch.setattr("sys.argv", [
+        "benchmark", "--input-dir", str(output), "--output", str(component_report),
+    ])
+    summarize_bandwidth_components()
+    component_summary = json.loads(component_report.read_text())
+    assert component_summary["reference_lmax"] == 6
+    assert component_summary["components"] == ["total", "mixed", "non_mixed"]
+    record = component_summary["records"][0]
+    np.testing.assert_allclose(
+        np.asarray(record["difference"]["global"]["area_weighted_rms"])[:, 0],
+        np.asarray(low["difference_from_highest"]["2000"]["global"]["area_weighted_rms"])[:, 0],
+        rtol=1e-12, atol=1e-15,
+    )
+    with pytest.raises(FileExistsError):
+        summarize_bandwidth_components()
 
 
 def test_input_bandwidth_sweep_rejects_invalid_degrees(tmp_path, monkeypatch):
@@ -170,6 +189,50 @@ def test_input_bandwidth_sweep_rejects_invalid_degrees(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         input_bandwidth_sweep()
     assert not output.exists()
+
+
+def test_bandwidth_component_summary_preserves_cancellation():
+    coordinates = {
+        "formulation": ["increment", "les"],
+        "latitude": [-90., -60., -30., 0., 30., 60., 90.],
+        "longitude": [0., 90., 180., 270.],
+        "component": ["total", "horizontal_isotropic", "horizontal_deviatoric", "vertical_normal", "mixed"],
+    }
+    shape = (2, 7, 4, 5)
+    dims = ("formulation", "latitude", "longitude", "component")
+    reference = xr.DataArray(np.broadcast_to([7., 2., 1., 0., 4.], shape), dims=dims, coords=coordinates)
+    actual = xr.DataArray(np.broadcast_to([7., 1., 1., 0., 5.], shape), dims=dims, coords=coordinates)
+    result = summarize_components(actual, reference)
+    np.testing.assert_allclose(result["difference"]["global"]["area_weighted_rms"], [[0., 1., 1.]] * 2)
+    np.testing.assert_allclose(result["reference_signal"]["global"]["area_weighted_rms"], [[7., 4., 3.]] * 2)
+
+
+def test_bandwidth_component_summary_rejects_invalid_closure():
+    coordinates = {
+        "formulation": ["increment"],
+        "latitude": [-90., -60., -30., 0., 30., 60., 90.],
+        "longitude": [0., 90., 180., 270.],
+        "component": ["total", "horizontal_isotropic", "horizontal_deviatoric", "vertical_normal", "mixed"],
+    }
+    shape = (1, 7, 4, 5)
+    dims = ("formulation", "latitude", "longitude", "component")
+    reference = xr.DataArray(np.broadcast_to([7., 2., 1., 0., 4.], shape), dims=dims, coords=coordinates)
+    invalid = xr.DataArray(np.broadcast_to([8., 2., 1., 0., 4.], shape), dims=dims, coords=coordinates)
+    with pytest.raises(ValueError, match="component closure"):
+        summarize_components(invalid, reference)
+    with pytest.raises(ValueError, match="different time"):
+        summarize_components(reference.assign_coords(time=1), reference.assign_coords(time=0))
+    with pytest.raises(ValueError, match="align"):
+        summarize_components(reference.assign_coords(longitude=[1., 91., 181., 271.]), reference)
+    with pytest.raises(ArithmeticError, match="nonfinite"):
+        summarize_components(reference * np.nan, reference)
+
+
+def test_bandwidth_component_summary_requires_one_shell():
+    dataset = xr.Dataset({"transfer": (("time", "level"), [[1.], [2.]])},
+                         coords={"time": [0, 1], "level": [200.]})
+    with pytest.raises(ValueError, match="exactly one time and level"):
+        single_shell(dataset)
 
 
 def test_vertical_sweep_uses_continuous_reference_and_refines(tmp_path, monkeypatch):

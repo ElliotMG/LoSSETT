@@ -60,6 +60,9 @@ The FFT and pairwise refinement checks sample individual locations. A combined
 three-dimensional reference including the toroidal flow remains to be derived.
 The Cartesian symbolic check covers the existing affine manufactured fields;
 other analytic references still need to be inventoried for symbolic checks.
+The [analytic transfer reference](../docs/spherical-analytic-transfer-tests.md)
+defines the manufactured fields, exact LES and increment expressions,
+filter responses, component formulas and limitations.
 
 ## Coverage and remaining work
 
@@ -163,6 +166,21 @@ The output includes each input and transfer, saved high-bandwidth
 coefficients, input checksum, Git state and component-wise area-weighted
 RMS and maximum differences against the highest cutoff, including latitude
 bands and poles. The highest-cutoff signal RMS is also reported.
+
+To summarize the mixed transfer and the **combined map** of all other
+components in an existing sweep, use a fresh report filename:
+
+```bash
+PYTHONPATH=src:. python -m benchmarks.summarize_bandwidth_components \
+  --input-dir /path/to/existing-results --output /path/to/new-component-summary.json
+```
+
+The report contains area-weighted RMS differences and reference-signal RMS
+for total, mixed and non-mixed maps, in that order, by formulation and
+latitude band. The non-mixed map is the sum of horizontal-isotropic,
+horizontal-deviatoric and vertical-normal maps. The tool checks coordinate
+alignment, finite values and component closure. Difference RMS values are
+not additive: mixed and non-mixed differences can reinforce or cancel.
 
 Increasing the cutoff changes the represented field. This is an
 input-information sensitivity experiment, not fixed-field grid convergence;
