@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 import xarray as xr
@@ -92,3 +94,75 @@ def test_real_budget_driver_saves_fields_and_spectrum(tmp_path, monkeypatch):
     with xr.open_dataset(refined) as result:
         np.testing.assert_allclose(result.attrs["stencil_pressure_pa"], [19500., 20000., 20500.])
         assert result.attrs["vertical_interpolation"].startswith("quadratic")
+
+
+def test_five_level_budget_driver_compares_observed_and_reconstructed_stencils(tmp_path, monkeypatch):
+    from benchmarks.harmonic_vertical_budget import main
+    import benchmarks.harmonic_vertical_budget as driver
+
+    lat = np.linspace(-90, 90, 17)
+    lon = np.arange(32) * 360 / 32
+    latitude, longitude = np.meshgrid(np.deg2rad(lat), np.deg2rad(lon), indexing="ij")
+    factors = np.array([0.6, 0.9, 1., 1.4, 1.7])[:, None, None]
+    fields = {
+        "u": factors * np.cos(latitude),
+        "v": factors * np.sin(latitude) * np.cos(latitude),
+        "w": factors * np.cos(latitude) * np.cos(longitude),
+    }
+    source = tmp_path / "five-level.nc"
+    ds = xr.Dataset(
+        {name: (("time", "pressure", "latitude", "longitude"), values[None])
+         for name, values in fields.items()},
+        coords={"time": [np.datetime64("2020-09-01")], "pressure": [150., 175., 200., 225., 250.],
+                "latitude": lat, "longitude": lon},
+        attrs={"reference_radius_m": 6371000., "reference_pressure_hpa": 150.},
+    )
+    ds["reference_density"] = ("pressure", [0.24, 0.28, 0.32, 0.36, 0.40])
+    ds.pressure.attrs["units"] = "hPa"
+    ds.to_netcdf(source)
+    original = driver.calculate_budget
+    observed_winds = {}
+
+    def capture(*args, **kwargs):
+        observed_winds[current_case] = [np.array(value, copy=True) for value in args[6:9]]
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(driver, "calculate_budget", capture)
+    for current_case in ("observed-wide", "observed-narrow", "reconstructed-narrow"):
+        output = tmp_path / f"{current_case}.nc"
+        monkeypatch.setattr("sys.argv", [
+            "vertical-budget", "--input", str(source), "--output", str(output),
+            "--support-km", "1000", "--lmax", "4", "--case", current_case,
+        ])
+        main()
+        with xr.open_dataset(output) as result:
+            assert result.residual.shape == (17, 32)
+            assert result.attrs["case"] == current_case
+        report = json.loads(output.with_suffix(".json").read_text())
+        assert report["input_sha256"]
+        assert report["pressure_hpa"] == (
+            [150., 200., 250.] if current_case == "observed-wide" else [175., 200., 225.]
+        )
+        assert "residual" in report["statistics"]
+
+    for name, wide, narrow, reconstructed in zip(
+        fields, observed_winds["observed-wide"], observed_winds["observed-narrow"],
+        observed_winds["reconstructed-narrow"],
+    ):
+        np.testing.assert_allclose(wide, fields[name][[0, 2, 4]])
+        np.testing.assert_allclose(narrow, fields[name][[1, 2, 3]])
+        expected = np.einsum("ij,jkl->ikl", [[0.375, 0.75, -0.125], [0, 1, 0],
+                                              [-0.125, 0.75, 0.375]], wide)
+        np.testing.assert_allclose(reconstructed, expected)
+        assert np.max(np.abs(reconstructed - narrow)) > 1e-4
+    with pytest.raises(FileExistsError):
+        main()
+    ds.attrs["reference_pressure_hpa"] = 200.
+    invalid = tmp_path / "invalid-reference.nc"
+    ds.to_netcdf(invalid)
+    monkeypatch.setattr("sys.argv", [
+        "vertical-budget", "--input", str(invalid), "--output", str(tmp_path / "invalid.nc"),
+        "--support-km", "1000", "--lmax", "4", "--case", "observed-wide",
+    ])
+    with pytest.raises(ValueError, match="reference_pressure_hpa"):
+        main()

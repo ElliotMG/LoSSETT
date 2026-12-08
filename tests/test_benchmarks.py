@@ -20,7 +20,7 @@ from benchmarks.pairwise_scaling import main as pairwise_scaling
 from experiments.group_filter.pairwise_pilot.dyamond_fast_maps import MapCalculator
 from experiments.group_filter.harmonic_fixed_field_convergence import project_field
 from experiments.group_filter.harmonic_les_orientation import main as harmonic_les_orientation
-from tests.test_harmonic_manufactured_transfer import radial_flow_reference
+from tests.spherical_radial_reference import radial_flow_reference
 
 
 def test_flow_comparison_keeps_connection_diagnostic_separate():

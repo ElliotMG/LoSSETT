@@ -7,12 +7,19 @@ from scipy.integrate import quad
 
 from experiments.group_filter.harmonic_transfer_budget import calculate_budget
 from tests.spherical_analytic_budget_reference import _symbolic_budget_terms, poloidal_budget_reference
-from tests.test_spherical_anelastic_analytic import (
+from tests.spherical_anelastic_reference import (
     HEIGHT, continuum_reference, density_and_log_rate, velocity_case,
 )
-from tests.test_spherical_combined_analytic import (
-    combined_reference, combined_velocity_case, reference_values,
+from tests.spherical_combined_reference import (
+    combined_velocity_case, reference_values, symbolic_combined_transfers,
 )
+
+
+@pytest.fixture(scope="module")
+def combined_reference():
+    axis = (sp.sqrt(3)/2, 0, sp.Rational(1, 2))
+    other = (0, 1, 0)
+    return symbolic_combined_transfers(axis, other)
 
 
 def _analytic_case_budget(profile, args):

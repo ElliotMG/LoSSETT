@@ -9,11 +9,8 @@ from lossett.calc.harmonic_les_filter import calculate_les
 from lossett.calc.spherical_fft_increment_filter import calculate_increment as fft_increment
 from lossett.calc.spherical_fft_les_filter import calculate_les as fft_les
 from lossett.calc.spherical_pairwise_filter import PairwiseMap
-from tests.spherical_analytic_support import compact_mollifier_responses
-from tests.spherical_combined_reference import symbolic_combined_transfers
-from tests.test_spherical_anelastic_analytic import (
-    HEIGHT, SCALE, SURFACE, density_and_log_rate, horizontal_amplitude, horizontal_rate,
-    radial_amplitude, velocity_case,
+from tests.spherical_combined_reference import (
+    combined_velocity_case, reference_les_components, reference_values, symbolic_combined_transfers,
 )
 
 
@@ -22,34 +19,6 @@ def combined_reference():
     axis = (sp.sqrt(3)/2, 0, sp.Rational(1, 2))
     other = (0, 1, 0)
     return symbolic_combined_transfers(axis, other)
-
-
-def reference_values(profile, combined_reference):
-    variables, h, g, increment, les = combined_reference
-    a, b, t, da, db, dt, radius = variables
-    height = HEIGHT
-    log_rate = density_and_log_rate(profile, height)[1]
-    aa, bb = horizontal_amplitude(height), radial_amplitude(profile, height)
-    tt = 0.7*np.sin(np.pi*height/8)
-    responses = compact_mollifier_responses(SCALE, 6)
-    values = {a: aa, b: bb, t: tt, da: horizontal_rate(height),
-              db: 2*aa/(SURFACE+height) - (2/(SURFACE+height)+log_rate)*bb,
-              dt: 0.7*np.pi/8*np.cos(np.pi*height/8), radius: SURFACE+height,
-              **dict(zip(h[1:], responses[1:5])), **dict(zip(g[1:], responses[1:7]**2))}
-    cross = lambda expr: expr - expr.subs({t: 0, dt: 0}) - expr.subs({a: 0, b: 0, da: 0, db: 0})
-    return (np.array([float(expr.subs(values)) for expr in (increment, les)]),
-            np.array([float(cross(expr).subs(values)) for expr in (increment, les)]))
-
-
-def combined_velocity_case(profile, nlat, step):
-    args, _ = velocity_case(profile, nlat, step)
-    lat, lon, radii, z, density, gravity, zero, poloidal, radial, scale = args
-    lat_grid, lon_grid = np.meshgrid(lat, lon, indexing="ij")
-    amp = 0.7*np.sin(np.pi*z/8)
-    tor_u = -amp[:, None, None]*np.cos(2*lat_grid)*np.cos(lon_grid)
-    tor_v = -amp[:, None, None]*np.sin(lat_grid)*np.sin(lon_grid)
-    return (lat, lon, radii, z, density, gravity, tor_u, poloidal + tor_v, radial, scale), \
-        (zero, poloidal, radial), (tor_u, tor_v, zero)
 
 
 def test_combined_symbolic_reference_recovers_separate_flow_limits(combined_reference):
@@ -110,24 +79,60 @@ def test_combined_transfers_and_cross_terms_converge_to_exact_reference(profile,
 
 
 @pytest.mark.parametrize("profile", ["constant", "linear", "exponential"])
+def test_combined_les_components_and_cross_terms_converge_to_exact_reference(profile, combined_reference):
+    axis = (sp.sqrt(3)/2, 0, sp.Rational(1, 2))
+    other = (0, 1, 0)
+    expected, expected_cross = reference_les_components(profile, combined_reference, axis, other)
+    assert np.all(np.abs(expected) > 1e-7)
+    assert np.all(np.abs(expected_cross[[0, 1, 3]]) > 1e-7)
+    assert expected_cross[2] == 0
+    errors, cross_errors = [], []
+    for step in (0.04, 0.02):
+        args, poloidal, toroidal = combined_velocity_case(profile, 25, step)
+        options = dict(lmax=12, coordinate_type="height", fluid="anelastic", atmosphere="deep")
+
+        def components(velocity):
+            field = (*args[:6], *velocity, args[-1])
+            return calculate_les(*field, **options)[0][16, 12, 1:]
+
+        full = components(args[6:9])
+        errors.append(np.abs(full - expected))
+        cross_errors.append(np.abs(full - components(poloidal) - components(toroidal) - expected_cross))
+    assert np.all((np.array(errors[1]) < 0.27 * np.array(errors[0]))
+                  | (np.array(errors[1]) < 1e-11))
+    assert np.all((np.array(cross_errors[1]) < 0.27 * np.array(cross_errors[0]))
+                  | (np.array(cross_errors[1]) < 1e-11))
+    assert np.max(errors[1]) < 2e-8
+    assert np.max(cross_errors[1]) < 2e-8
+
+
+@pytest.mark.parametrize("profile", ["constant", "linear", "exponential"])
 def test_combined_fft_and_pairwise_refine_toward_exact_total(profile, combined_reference):
     expected, _ = reference_values(profile, combined_reference)
+    axis = (sp.sqrt(3)/2, 0, sp.Rational(1, 2))
+    expected_components, _ = reference_les_components(profile, combined_reference, axis, (0, 1, 0))
     errors = []
+    component_errors = []
     for nlat in (25, 49):
         args, _, _ = combined_velocity_case(profile, nlat, 0.01)
         row, col = 2*(nlat-1)//3, (nlat-1)//2
         options = dict(coordinate_type="height", fluid="anelastic", atmosphere="deep",
                        quadrature_tolerance=0.1)
         pairwise = PairwiseMap(*args, **options)
+        fft_l = fft_les(*args, **options)[0][row, col]
+        pair_l = pairwise.les_at(row, col, decomposition=True)[0]
         actual = np.array([
             [fft_increment(*args, **options)[0][row, col, 0],
-             fft_les(*args, **options)[0][row, col, 0]],
+             fft_l[0]],
             [pairwise.increment_at(row, col, decomposition=True)[0][0],
-             pairwise.les_at(row, col, decomposition=True)[0][0]],
+             pair_l[0]],
         ])
         errors.append(np.abs(actual - expected))
+        component_errors.append(np.abs(np.stack((fft_l[1:], pair_l[1:])) - expected_components))
     assert np.all(errors[1] < 0.65*errors[0])
     assert np.max(errors[1]) < 2e-5
+    assert np.all(component_errors[1] < 0.5*component_errors[0])
+    assert np.max(component_errors[1]) < 1e-6
 
 
 def test_combined_reference_matches_a_second_nonaxisymmetric_origin():
@@ -136,8 +141,13 @@ def test_combined_reference_matches_a_second_nonaxisymmetric_origin():
     reference = symbolic_combined_transfers(axis, other)
     expected, expected_cross = reference_values("exponential", reference)
     assert np.all(np.abs(expected_cross) > 1e-5)
-    args, _, _ = combined_velocity_case("exponential", 25, 0.01)
+    expected_components, expected_component_cross = reference_les_components("exponential", reference, axis, other)
+    args, poloidal, toroidal = combined_velocity_case("exponential", 25, 0.01)
     options = dict(lmax=12, coordinate_type="height", fluid="anelastic", atmosphere="deep")
-    actual = np.array([calculate_increment(*args, **options)[16, 6, 0],
-                       calculate_les(*args, **options)[0][16, 6, 0]])
+    les = calculate_les(*args, **options)[0][16, 6]
+    actual = np.array([calculate_increment(*args, **options)[16, 6, 0], les[0]])
     np.testing.assert_allclose(actual, expected, rtol=0, atol=3e-7)
+    np.testing.assert_allclose(les[1:], expected_components, rtol=0, atol=3e-7)
+    separate = sum(calculate_les(*(*args[:6], *velocity, args[-1]), **options)[0][16, 6, 1:]
+                   for velocity in (poloidal, toroidal))
+    np.testing.assert_allclose(les[1:] - separate, expected_component_cross, rtol=0, atol=3e-7)

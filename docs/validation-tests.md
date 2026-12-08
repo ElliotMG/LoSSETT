@@ -15,10 +15,15 @@ the full test suite. For benchmark commands, see the
   [test_spherical_analytic_transfer.py](../tests/test_spherical_analytic_transfer.py),
   [test_spherical_anelastic_analytic.py](../tests/test_spherical_anelastic_analytic.py),
   [test_spherical_combined_analytic.py](../tests/test_spherical_combined_analytic.py),
+  [test_spherical_combined_global.py](../tests/test_spherical_combined_global.py),
   [test_harmonic_manufactured_transfer.py](../tests/test_harmonic_manufactured_transfer.py)
   and [test_symbolic_spherical_analytic.py](../tests/test_symbolic_spherical_analytic.py).
   Their fields and limitations are in the
   [spherical analytic reference](spherical-analytic-transfer-tests.md).
+  Combined-flow full-map checks compare the harmonic and FFT increment total
+  and all LES components with independent finite SO(3) cubature; pairwise
+  checks remain at selected origins. Individual combined increment components
+  do not yet have independent analytic references.
 - Other spherical manufactured flows, differential operators and radial-bin
   integration: [test_group_les_workflow.py](../tests/test_group_les_workflow.py),
   [test_spherical_differential_operators.py](../tests/test_spherical_differential_operators.py)
@@ -53,6 +58,30 @@ the full test suite. For benchmark commands, see the
   flow it also checks the analytic total transfers at one non-axisymmetric
   point and global budget residual refinement; its separate budget terms do
   not yet have independent combined-flow analytic references.
+- Independently observed ERA5 levels were compared with a quadratic
+  reconstruction in a separate
+  [five-level shell-budget benchmark](../benchmarks/harmonic_vertical_budget.py).
+  At 200 hPa on 1 September 2020, using 0.25-degree ERA5, degree 200 and
+  1000/2000 km support, area-weighted residual RMS values were:
+
+  | Stencil (hPa) | 1000 km | 2000 km |
+  | --- | ---: | ---: |
+  | Observed 150/200/250 | 0.001408 | 0.001611 |
+  | Observed 175/200/225 | 0.000973 | 0.001083 |
+  | Reconstructed 175/200/225 | 0.000381 | 0.000436 |
+
+  Values are in m² s⁻³. Relative to the observed-narrow transfer RMS,
+  the reconstructed-narrow map differences were 31.49%/31.97% for
+  increment and 15.39%/12.24% for LES at 1000/2000 km, respectively.
+  The smaller reconstructed residual therefore does not imply a more
+  accurate atmospheric transfer. Two observed spacings at one time and level
+  are a sensitivity comparison, not a convergence order or error bound.
+  The test uses deep reference shells and standard-atmosphere density;
+  pressure-surface geometry and the approximation of geometric vertical
+  velocity from pressure velocity remain limitations. The spectral and
+  physical nonlinear shell work agree, but this is not full-volume
+  conservation. Input preparation and reproducibility details are in the
+  [benchmark guide](../benchmarks/README.md#five-level-era5-budget-comparison).
 - Cartesian C-grid reconstruction and local budgets:
   [test_monc_discretization_checks.py](../tests/test_monc_discretization_checks.py)
   and [test_monc_identity_pilot.py](../tests/test_monc_identity_pilot.py).

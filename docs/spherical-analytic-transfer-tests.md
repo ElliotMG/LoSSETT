@@ -229,11 +229,24 @@ quadrature for the test kernel and profiles.
 implements these exact quaternion moments in SymPy, independently of the
 filter backends. [test_spherical_combined_analytic.py](../tests/test_spherical_combined_analytic.py)
 checks the pure-flow limits, nonzero cross terms and full totals against
-harmonic calculations with vertical refinement for all three densities.
-FFT and pairwise totals also refine toward the reference at a selected
-point for each density; a second non-axisymmetric point is checked with
-the harmonic backend. These are pointwise checks of the full total, not yet
-global combined-flow or individual combined-component convergence tests.
+harmonic calculations with vertical refinement for all three densities,
+including each LES component and its cross term at a selected point.
+FFT and pairwise totals and LES components also refine toward the reference
+at a selected point for each density; a second non-axisymmetric point is
+checked with the harmonic backend.
+
+The independent [SO(3) cubature reference](../tests/spherical_combined_group_quadrature.py)
+evaluates the continuum increment total and all LES components globally.
+Its finite quaternion cubature exactly integrates the required polynomial
+moments in exact arithmetic; kernel responses and radial amplitudes still use
+numerical one-dimensional quadrature.
+It agrees with the symbolic reference at two non-axisymmetric origins
+(the second for exponential density).
+[Global tests](../tests/test_spherical_combined_global.py) demonstrate
+harmonic vertical-stencil refinement and FFT angular-grid refinement at
+common nodes for all three densities.
+Pairwise validation remains pointwise, and individual combined-flow increment
+components do not yet have independent analytic references.
 
 ## What is checked
 
@@ -246,7 +259,7 @@ monotonic harmonic convergence.
 
 The 3D harmonic tests use those three degrees and demonstrate
 second-order convergence under vertical-stencil halving for total,
-vertical-normal and mixed transfer. FFT and pairwise tests demonstrate
+vertical-normal and mixed transfer. For the pure vertical flow FFT and pairwise tests demonstrate
 refinement at a selected point per case, not global convergence. The
 [spherical SymPy checks](../tests/test_symbolic_spherical_analytic.py)
 independently verify angular projections, moments, older radial and

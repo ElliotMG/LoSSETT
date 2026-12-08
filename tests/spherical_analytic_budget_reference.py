@@ -14,7 +14,7 @@ import numpy as np
 import sympy as sp
 
 from tests.spherical_analytic_support import compact_mollifier_responses
-from tests.test_spherical_anelastic_analytic import (
+from tests.spherical_anelastic_reference import (
     HEIGHT, SCALE, SURFACE, density_and_log_rate, horizontal_amplitude, horizontal_rate,
     radial_amplitude,
 )

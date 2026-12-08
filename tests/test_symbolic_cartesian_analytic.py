@@ -20,6 +20,20 @@ def test_affine_strain_rotation_and_divergence_increment_transfers():
     assert isotropic_average(matrices["divergence"]) == -2 * variance
 
 
+def test_affine_shell_integrals_for_strain_rotation_and_divergence():
+    angle, radius = sp.symbols("theta r", real=True, nonnegative=True)
+    normal = sp.Matrix([sp.sin(angle), sp.cos(angle)])
+    fields = (
+        (sp.diag(1, -1), 0),
+        (sp.Matrix([[0, -1], [1, 0]]), 0),
+        (sp.eye(2), 2 * sp.pi * radius**3),
+    )
+    for matrix, expected in fields:
+        increment = radius * matrix * normal
+        flux = normal.dot(increment) * increment.dot(increment)
+        assert sp.simplify(sp.integrate(flux, (angle, 0, 2 * sp.pi)) - expected) == 0
+
+
 def test_anelastic_sinusoidal_manufactured_field_and_gradient():
     x, z, rate = sp.symbols("x z rate", real=True)
     rho = sp.exp(rate*z)

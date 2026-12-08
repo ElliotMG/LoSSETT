@@ -53,6 +53,7 @@ PYTHONPATH=src:. python -m pytest -q \
   tests/test_spherical_analytic_transfer.py \
   tests/test_spherical_anelastic_analytic.py \
   tests/test_spherical_combined_analytic.py \
+  tests/test_spherical_combined_global.py \
   tests/test_spherical_analytic_budget.py \
   tests/test_symbolic_spherical_analytic.py \
   tests/test_symbolic_cartesian_analytic.py
@@ -61,7 +62,10 @@ PYTHONPATH=src:. python -m pytest -q \
 The continuity-compatible poloidal/radial test covers total, vertical-normal
 and mixed transfers for constant, linear and exponential density profiles.
 The full combined toroidal/poloidal/radial reference includes cross terms;
-harmonic, FFT and pairwise checks of that total sample individual locations.
+harmonic and FFT checks cover full maps of the increment total and all LES
+components, while pairwise checks sample individual locations.
+Independent combined increment-component and budget-term references remain
+outstanding.
 Symbolic checks also cover older radial, tensor-divergence and Cartesian
 manufactured references.
 The [analytic transfer reference](../docs/spherical-analytic-transfer-tests.md)
@@ -108,6 +112,48 @@ limits. A smaller residual is not evidence of atmospheric vertical convergence:
 check independently resolved levels and reference-state sensitivity separately.
 This option belongs to the experimental budget driver, not the production
 `lossett` CLI.
+
+## Five-level ERA5 budget comparison
+
+The separate [five-level benchmark](harmonic_vertical_budget.py) compares
+observed 150/200/250 hPa and 175/200/225 hPa stencils with a quadratic
+reconstruction of the narrow stencil from the wide levels. It requires a
+prepared single-time input with these five levels in order, pressure units
+`hPa`, `u`, `v` and geometric `w` on latitude/longitude grids,
+`reference_density` on pressure, and `reference_radius_m` anchored at
+150 hPa, recorded by `reference_pressure_hpa=150`.
+All cases use the same five-level hydrostatic reference profile.
+The existing tutorial preparation command produces only three levels;
+it does not currently generate this five-level input.
+
+For example, with a matching prepared input and a grid that resolves cubic
+products at degree 200, run each case with an unused output filename:
+
+```bash
+PYTHONPATH=src:. python -m benchmarks.harmonic_vertical_budget \
+  --input /path/to/five-level-input.nc --output /path/to/observed-wide.nc \
+  --case observed-wide --support-km 1000 --lmax 200
+PYTHONPATH=src:. python -m benchmarks.harmonic_vertical_budget \
+  --input /path/to/five-level-input.nc --output /path/to/observed-narrow.nc \
+  --case observed-narrow --support-km 1000 --lmax 200
+PYTHONPATH=src:. python -m benchmarks.harmonic_vertical_budget \
+  --input /path/to/five-level-input.nc --output /path/to/reconstructed-narrow.nc \
+  --case reconstructed-narrow --support-km 1000 --lmax 200
+```
+
+Each run saves the budget maps and a JSON report with RMS, mean and maximum
+statistics, work-consistency check, input checksum, Git state and source
+hashes. The reconstruction uses weights `[0.375, 0.75, -0.125]` and
+`[-0.125, 0.75, 0.375]` at 175 and 225 hPa, respectively.
+The [validation guide](../docs/validation-tests.md#conservation-local-budgets-and-spectral-identities)
+reports the original 1000 and 2000 km results and their limitations.
+Those results used the prepared input
+`/work/scratch-pw5/dship/upscale/LoSSETT/spherical_geometry/era5_real_vertical_refinement_12486647/five_level_input.nc`
+with SHA-256 `b362447a6d67df4566daff4b3555698e358c875e154bfad54b2c951d7a864e13`;
+this site-specific file is not distributed with the repository.
+Prepared five-level inputs must be obtained or generated separately.
+These comparisons are experimental and do not establish atmospheric vertical
+convergence or full-volume conservation.
 
 ## Coverage and remaining work
 

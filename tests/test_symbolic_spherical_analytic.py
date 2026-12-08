@@ -252,7 +252,7 @@ def test_legacy_axisymmetric_three_dimensional_strain():
 
 
 def test_legacy_radial_flow_discrete_transfer_reference(monkeypatch):
-    from tests.test_harmonic_manufactured_transfer import radial_flow_reference
+    from tests.spherical_radial_reference import radial_flow_reference
 
     mu, t = sp.symbols("mu t", real=True)
     h1, h2, h3 = sp.Rational(3, 5), sp.Rational(2, 5), sp.Rational(1, 5)
@@ -281,7 +281,7 @@ def test_legacy_radial_flow_discrete_transfer_reference(monkeypatch):
     stress = a**2*((1 + 2*h2*sp.legendre(2, mu))/3 - h1**2*mu**2)
     les = -stress*h1*mu*rate
     values = np.array([-1., -0.3, 0.4, 1.])
-    monkeypatch.setattr("tests.test_harmonic_manufactured_transfer.compact_mollifier_responses",
+    monkeypatch.setattr("tests.spherical_radial_reference.compact_mollifier_responses",
                         lambda _scale, _degree: np.array([1., float(h1), float(h2), float(h3)]))
     expected_les, expected_increment = radial_flow_reference(
         np.arcsin(values), np.array([0.]), np.asarray(pressure, dtype=float),
@@ -348,6 +348,27 @@ def test_legacy_degree_one_and_two_harmonic_flow_divergence():
         rotated_divergence = sp.trace(projection*rotation.jacobian(n))
         assert on_sphere(divergence + degree*(degree+1)*scalar) == 0
         assert on_sphere(rotated_divergence) == 0
+
+
+def test_legacy_degree_two_surface_hessian_and_solid_rotation_gradient():
+    x, y, z, radius = sp.symbols("x y z r", real=True, nonzero=True)
+    wx, wy, wz = sp.symbols("wx wy wz", real=True)
+    n = sp.Matrix([x, y, z])
+    projector = sp.eye(3) - n*n.T
+    scalar = x*z
+    gradient = projector*sp.Matrix([z, 0, x])
+    surface_hessian = projector*gradient.jacobian(n)*projector
+    matrix = sp.Matrix([[0, 0, 1], [0, 0, 0], [1, 0, 0]])
+    expected_hessian = projector*matrix*projector - 2*scalar*projector
+
+    def on_sphere(expression):
+        return sp.reduced(sp.expand(expression), [x*x + y*y + z*z - 1], x, y, z)[1]
+
+    assert all(on_sphere(value) == 0 for value in surface_hessian - expected_hessian)
+    rotation = sp.Matrix([[0, -wz, wy], [wz, 0, -wx], [-wy, wx, 0]])
+    velocity = radius*rotation*n
+    full_gradient = velocity.jacobian(n)*projector/radius + sp.diff(velocity, radius)*n.T
+    assert all(sp.expand(value) == 0 for value in full_gradient - rotation)
 
 
 def test_legacy_spherical_anelastic_budget_manufactured_field():
