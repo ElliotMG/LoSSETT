@@ -4,6 +4,39 @@ import sympy as sp
 import numpy as np
 
 
+def test_spherical_filter_spectrum_manufactured_degree_energies():
+    """Derive the orthogonal degree energies used by the local-spectrum test."""
+    z = sp.symbols("z", real=True)
+    modes = (
+        (0, 0, sp.Rational(3, 2)),
+        (1, sp.Rational(1, 4), 3*z/5),
+        (3*z/2, 0, (3*z*z - 1)/5),
+    )
+    for degree, factor, radial_amplitude in (
+        (1, 1, sp.Rational(3, 5)), (2, sp.Rational(1, 2), sp.Rational(2, 5))
+    ):
+        scalar = sp.legendre(degree, z)
+        assert sp.expand(sp.diff((1-z*z)*sp.diff(scalar, z), z)
+                         + degree*(degree+1)*scalar) == 0
+        assert modes[degree][0] == factor*sp.diff(scalar, z)
+        assert sp.expand(modes[degree][2] - radial_amplitude*scalar) == 0
+
+    def inner(left, right):
+        tangent = (1-z*z) * (left[0]*right[0] + left[1]*right[1])
+        return sp.integrate(tangent + left[2]*right[2], (z, -1, 1))/2
+
+    for i, left in enumerate(modes):
+        for right in modes[i+1:]:
+            assert inner(left, right) == 0
+    expected = (
+        sp.Rational(3, 2)**2/2,
+        ((1 + sp.Rational(1, 4)**2)*sp.Rational(2, 3) + sp.Rational(3, 5)**2/3)/2,
+        (sp.Rational(1, 4)*sp.Rational(6, 5) + sp.Rational(2, 5)**2/5)/2,
+    )
+    for mode, energy in zip(modes, expected):
+        assert sp.simplify(inner(mode, mode)/2 - energy) == 0
+
+
 def test_toroidal_group_projections_and_increment_expression():
     x, y, z = sp.symbols("x y z", real=True)
     coefficients = sp.symbols("bxx byy bzz bxy bxz byz", real=True)

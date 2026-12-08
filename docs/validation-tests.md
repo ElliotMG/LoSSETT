@@ -36,6 +36,10 @@ the full test suite. For benchmark commands, see the
   [test_filter_spectral_correspondence.py](../tests/test_filter_spectral_correspondence.py),
   [test_spherical_spectral_flux.py](../tests/test_spherical_spectral_flux.py)
   and [test_spherical_filter_spectra.py](../tests/test_spherical_filter_spectra.py).
+  The spherical local-spectrum test's manufactured degree-zero, one and two
+  energies and their mutual orthogonality are independently checked with
+  exact symbolic sphere integrals in
+  [test_symbolic_spherical_analytic.py](../tests/test_symbolic_spherical_analytic.py).
   The spectral-flux tests integrate manufactured incompressible advective work
   over a three-dimensional spherical shell between an inner and an outer
   spherical surface. An open-shell case checks the nonzero energy flux through
