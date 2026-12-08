@@ -452,6 +452,20 @@ def test_legacy_spectral_shell_work_equals_radial_energy_flux_divergence():
     assert sp.expand(work - sp.diff(flux, radius) - 2*flux/radius) == 0
 
 
+def test_impermeable_toroidal_shell_local_work():
+    x, y, z = sp.symbols("x y z", real=True)
+    point = sp.Matrix([x, y, z])
+    matrix = sp.Matrix([[0, 0, 1], [0, 0, 0], [1, 0, 0]])
+    velocity = point.cross(matrix*point)
+    gradient = velocity.jacobian(point)
+    work = sp.expand(velocity.dot(gradient*velocity))
+    expected = y*(x*x - z*z)*(x*x + y*y + z*z)
+    assert sp.expand(point.dot(velocity)) == 0
+    assert sp.trace(gradient) == 0
+    assert sp.expand(work - expected) == 0
+    assert sp.expand(work.subs(y, -y) + work) == 0
+
+
 def test_anelastic_increment_component_integrands_sum_to_total():
     radius, log_density = sp.symbols("r L", real=True, nonzero=True)
     u, v, w, u0, v0, w0 = sp.symbols("u v w u0 v0 w0", real=True)

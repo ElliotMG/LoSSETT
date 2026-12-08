@@ -46,7 +46,9 @@ the full test suite. For benchmark commands, see the
   each surface against a symbolic polynomial reference and verifies that the
   integrated work equals the outer flux minus the inner flux, both measured
   in the outward radial direction. A tangential divergence-free case checks
-  zero integrated work when neither surface admits radial flow. These tests do
+  zero integrated work when neither surface admits radial flow; its nonzero
+  local work has an independently verified symbolic polynomial reference,
+  odd under reflection in one coordinate. These tests do
   not establish conservation of a complete atmospheric energy budget or
   treatment of terrain or physical surfaces in the CLI.
 - Spherical matched local budgets and shell spectral work:

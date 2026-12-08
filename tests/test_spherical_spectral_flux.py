@@ -156,6 +156,9 @@ def test_toroidal_impermeable_shell_has_zero_integrated_spectral_work():
         ], axis=-1)
         nonlinear = np.einsum("...ij,...j->...i", gradient, vector)
         work = np.sum(vector*nonlinear, axis=-1)
+        x, y, z = np.moveaxis(points, -1, 0)
+        exact_work = y*(x*x - z*z)*(x*x + y*y + z*z)
+        np.testing.assert_allclose(work, exact_work, rtol=0, atol=1e-13)
         assert np.max(np.abs(work)) > 1e-3
         np.testing.assert_allclose(np.trace(gradient, axis1=-2, axis2=-1), 0, atol=1e-13)
         np.testing.assert_allclose(np.sum(vector*normal, axis=-1), 0, atol=1e-13)
