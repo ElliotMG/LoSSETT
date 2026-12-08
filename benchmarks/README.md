@@ -37,6 +37,9 @@ PYTHONPATH=src:. python -m pytest -q \
 The groups overlap conceptually: spherical manufactured tests also use
 harmonic calculations, and the spectral tests include local diagnostics.
 They do not establish convergence for arbitrary fields, grids or boundaries.
+The spectral group includes a manufactured spherical volume-work check with
+both radial boundary fluxes and a separate impermeable-boundary control;
+it checks inviscid advective energy work, not a complete atmospheric budget.
 The benchmark drivers below complement these small regression tests with
 explicit resolution, performance and real-field experiments.
 See the [validation test guide](../docs/validation-tests.md) for a

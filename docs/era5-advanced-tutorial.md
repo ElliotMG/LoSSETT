@@ -46,6 +46,32 @@ consistency, the [experimental shell-budget diagnostic](../benchmarks/README.md#
 documents how to compare the original and interpolated stencils and report
 their limitations; it is not an option of the production CLI.
 
+## Choosing between increment and LES diagnostics
+
+The existing ERA5 experiments give several practical reasons to consider the
+LES stress--strain transfer. In the sampled cases, LES was less sensitive
+than increment transfer to changes in input bandwidth and vertical stencil.
+At 200 hPa and 1000 km support, scaling the entire reference-density profile
+by 0.9 or 1.1 produced total-map difference RMS values of about 6.51% for
+increment and 3.73% for LES, relative to each unperturbed total-map RMS. In each formulation
+the mixed component dominated that change; its difference RMS relative to
+the unperturbed total RMS was 6.512% and 3.725%, respectively.
+The [validation guide](validation-tests.md#conservation-local-budgets-and-spectral-identities)
+describes the setup and non-mixed differences.
+
+These are comparisons for particular fields and numerical settings, not
+proof that LES always converges faster or is more accurate. The prescribed
+density scaling changes pressure-to-height conversion and reference geometry
+together; it is not an atmospheric uncertainty estimate. Timings are
+backend- and workload-dependent; some tested harmonic and pairwise workloads
+found LES faster, but this is not a universal speed guarantee; see the
+[benchmark guide](benchmarks.md) for measured workloads and their timing limitations.
+LES has a direct filtered stress--strain interpretation; its local budget
+and the increment diagnostic's budget still require their respective
+transport and correction terms. The two are distinct diagnostics and their
+local values need not agree. Choose according to the scientific question,
+and test both resolution and reference-state sensitivity for the application.
+
 ## Run a controlled set of cases
 
 The function below keeps the data, level, output region, kernel relationship

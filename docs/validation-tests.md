@@ -36,6 +36,15 @@ the full test suite. For benchmark commands, see the
   [test_filter_spectral_correspondence.py](../tests/test_filter_spectral_correspondence.py),
   [test_spherical_spectral_flux.py](../tests/test_spherical_spectral_flux.py)
   and [test_spherical_filter_spectra.py](../tests/test_spherical_filter_spectra.py).
+  The spectral-flux tests integrate manufactured incompressible advective work
+  over a three-dimensional spherical shell between an inner and an outer
+  spherical surface. An open-shell case checks the nonzero energy flux through
+  each surface against a symbolic polynomial reference and verifies that the
+  integrated work equals the outer flux minus the inner flux, both measured
+  in the outward radial direction. A tangential divergence-free case checks
+  zero integrated work when neither surface admits radial flow. These tests do
+  not establish conservation of a complete atmospheric energy budget or
+  treatment of terrain or physical surfaces in the CLI.
 - Spherical matched local budgets and shell spectral work:
   [test_harmonic_transfer_budget.py](../tests/test_harmonic_transfer_budget.py)
   tests the experimental
@@ -93,6 +102,16 @@ the full test suite. For benchmark commands, see the
   RMS. This perturbation changes pressure-to-height conversion and reference
   geometry together, but not the logarithmic density gradient; it is a
   prescribed sensitivity, not a measured density profile or error bound.
+  A component comparison of these same cases found that the mixed-map
+  difference RMS, divided by the unperturbed total-map RMS, was 6.512%
+  for increment and 3.725% for LES for both density factors. The
+  corresponding differences for the combined non-mixed map were
+  0.0084%/0.0071% for increment and 0.0069%/0.0056% for LES at factors
+  0.9/1.1, respectively. Thus the mixed difference dominates in this
+  experiment; these RMS values do not add because map differences can
+  reinforce or cancel. The component calculation reproduced the saved
+  total maps and component closure, but it does not prove the same
+  attribution for other fields, profiles or scales.
 - Cartesian C-grid reconstruction and local budgets:
   [test_monc_discretization_checks.py](../tests/test_monc_discretization_checks.py)
   and [test_monc_identity_pilot.py](../tests/test_monc_identity_pilot.py).
@@ -118,6 +137,14 @@ the full test suite. For benchmark commands, see the
   [test_harmonic_fixed_field_convergence.py](../tests/test_harmonic_fixed_field_convergence.py);
   driver regressions and distinct bandwidth/vertical experiments:
   [test_benchmarks.py](../tests/test_benchmarks.py).
+  The increment API's existing `output_lmax` can truncate filtered moments
+  below the unchanged input projection `lmax`; focused tests check its
+  default and its effect on a degree-six input. For that input with
+  `output_lmax=2`, the final transfer has a nonzero degree-18 contribution
+  that agrees with an independent Legendre-polynomial and discrete vertical
+  difference reference. This contribution includes finite-difference
+  product-rule error and is not a continuum-convergence result. The override
+  is not a unified CLI option and has no corresponding LES override.
 - Filter and tensor commutation:
   [test_filter_commutation.py](../tests/test_filter_commutation.py),
   [test_spherical_vector_filter.py](../tests/test_spherical_vector_filter.py)

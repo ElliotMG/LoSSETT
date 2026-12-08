@@ -185,6 +185,54 @@ def test_increment_cubic_radial_moment_is_dealiased():
                                rtol=0, atol=3e-13)
 
 
+def test_increment_output_bandwidth_is_independent_of_input_projection():
+    lat, lon, _, _, _ = grid(17, 32)
+    mu = np.sin(lat[:, None])
+    coefficient = np.zeros(7)
+    coefficient[6] = 1.
+    field = np.broadcast_to(np.polynomial.legendre.legval(mu, coefficient), (len(lat), len(lon)))
+    factors = np.array([0.8, 1., 1.2])[:, None, None]
+    radial = factors * field
+    zero = np.zeros_like(radial)
+    args = (lat, lon, [2.2, 2.1, 2.], [150., 200., 250.], [1., 1., 1.], 1.,
+            zero, zero, radial, 0.7)
+    default = calculate_increment(*args, lmax=6)
+    explicit = calculate_increment(*args, lmax=6, output_lmax=6)
+    narrow = calculate_increment(*args, lmax=6, output_lmax=2)
+    np.testing.assert_array_equal(default, explicit)
+    assert np.max(np.abs(narrow - default)) > 1e-5
+    full_moments = _shell_moments(lat, lon, zero[1], zero[1], radial[1], 2.1, 0.7, 6, 1,
+                                  horizontal=False)
+    narrow_moments = _shell_moments(lat, lon, zero[1], zero[1], radial[1], 2.1, 0.7, 6, 1,
+                                    horizontal=False, output_lmax=2)
+    np.testing.assert_array_equal(narrow_moments["velocity"], full_moments["velocity"])
+    assert np.max(np.abs(narrow_moments["structure_vertical"] - full_moments["structure_vertical"])) > 1e-5
+
+
+def test_increment_output_bandwidth_does_not_limit_final_transfer_degree():
+    """Compare the degree-18 transfer with the discrete radial polynomial reference."""
+    lat, lon, _, _, _ = grid(49, 96)
+    coefficient = np.zeros(7)
+    coefficient[6] = 1.
+    field = np.broadcast_to(np.polynomial.legendre.legval(np.sin(lat[:, None]), coefficient),
+                            (len(lat), len(lon)))
+    radial = np.array([0.3, 1., 1.8])[:, None, None] * field
+    zero = np.zeros_like(radial)
+    transfer = calculate_increment(lat, lon, [2.2, 2.1, 2.], [150., 200., 250.], [1., 1., 1.], 1.,
+                                   zero, zero, radial, 0.7, lmax=6, output_lmax=2)
+    degree_eighteen = np.zeros(19)
+    degree_eighteen[18] = 1.
+    basis = np.polynomial.legendre.legval(np.sin(lat[:, None]), degree_eighteen)
+    actual = 37 * np.sum(cc_weights(len(lat), len(lon)) * transfer[..., 0] * basis) / (4 * np.pi)
+    cube = np.polynomial.legendre.legmul(np.polynomial.legendre.legmul(coefficient, coefficient),
+                                         coefficient)
+    radial_derivative = -(1.8 - 0.3) / 100
+    cubic_derivative = -(1.8**3 - 0.3**3) / 100
+    expected = (cubic_derivative - 3 * radial_derivative) * cube[18] / 4
+    assert abs(expected) > 1e-5
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12)
+
+
 def test_paired_benchmark_saves_both_decompositions(tmp_path, monkeypatch):
     lat, lon, _, _, _ = grid(17, 32)
     shape = (1, 3, len(lat), len(lon))

@@ -414,7 +414,8 @@ def test_legacy_spectral_shell_work_equals_radial_energy_flux_divergence():
 
     flux = average((velocity.dot(velocity)/2)*velocity.dot(normal))
     work = average(velocity.dot(nonlinear))
-    assert flux != 0
+    expected_flux = a*radius*(-35*b**2 + 35*c**2 + 56*c*radius**2 + 9*radius**4)/105
+    assert sp.expand(flux - expected_flux) == 0
     assert sp.expand(work - sp.diff(flux, radius) - 2*flux/radius) == 0
 
 

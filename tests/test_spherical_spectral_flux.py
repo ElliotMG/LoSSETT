@@ -103,3 +103,63 @@ def test_spherical_shell_spectral_flux_includes_radial_transport():
     np.testing.assert_allclose(increment_tendency, weighted_transfer - dB, atol=2e-9)
     np.testing.assert_allclose(pi, weighted_transfer - dA, atol=2e-9)
     np.testing.assert_allclose(increment_tendency - pi, dA - dB, atol=2e-9)
+
+
+@pytest.mark.parametrize("inner,outer", [(0.6, 1.4), (0.9, 1.7)])
+def test_spherical_volume_spectral_work_matches_both_boundary_fluxes(inner, outer):
+    """Check work between two spherical surfaces against both radial energy fluxes."""
+    normal, theta, east, weights = _grid()
+    nodes, radial_weights = np.polynomial.legendre.leggauss(4)
+    radii = (outer + inner)/2 + (outer - inner)*nodes/2
+    radial_weights *= (outer - inner)/2
+    volume_work = 0.
+    for radius, radial_weight in zip(radii, radial_weights):
+        velocity, gradient = _field(radius*normal)
+        nonlinear = np.einsum("...ij,...j->...i", gradient, velocity)
+        spectral = _degree_transfer(velocity, nonlinear, normal, theta, east)
+        volume_work -= 4*np.pi*radial_weight*radius**2*np.sum(spectral)
+
+    def boundary_flux(radius):
+        velocity, _ = _field(radius*normal)
+        energy_flux = np.sum(velocity*velocity, axis=-1)*np.sum(velocity*normal, axis=-1)/2
+        return radius**2*np.sum(weights*energy_flux)
+
+    def exact_boundary_flux(radius):
+        a, b, c = 0.8, 0.4, 0.6
+        return 4*np.pi*radius**2*a*radius*(-35*b*b + 35*c*c + 56*c*radius**2
+                                            + 9*radius**4)/105
+
+    inner_flux, outer_flux = boundary_flux(inner), boundary_flux(outer)
+    assert abs(inner_flux) > 0.1
+    assert abs(outer_flux) > 0.1
+    np.testing.assert_allclose([inner_flux, outer_flux],
+                               [exact_boundary_flux(inner), exact_boundary_flux(outer)],
+                               rtol=0, atol=3e-13)
+    np.testing.assert_allclose(volume_work, outer_flux - inner_flux, rtol=0, atol=3e-12)
+    assert abs(volume_work - outer_flux) > 0.1
+
+
+def test_toroidal_impermeable_shell_has_zero_integrated_spectral_work():
+    """Check zero net work when neither spherical surface admits radial flow."""
+    normal, theta, east, weights = _grid()
+    matrix = np.array([[0., 0., 1.], [0., 0., 0.], [1., 0., 0.]])
+    volume_work = 0.
+    nodes, radial_weights = np.polynomial.legendre.leggauss(4)
+    radii = 1. + 0.4*nodes
+    for radius, radial_weight in zip(radii, 0.4*radial_weights):
+        points = radius*normal
+        vector = np.cross(points, points @ matrix)
+        gradient = np.stack([
+            np.cross(np.broadcast_to(direction, points.shape), points @ matrix)
+            + np.cross(points, matrix @ direction)
+            for direction in np.eye(3)
+        ], axis=-1)
+        nonlinear = np.einsum("...ij,...j->...i", gradient, vector)
+        work = np.sum(vector*nonlinear, axis=-1)
+        assert np.max(np.abs(work)) > 1e-3
+        np.testing.assert_allclose(np.trace(gradient, axis1=-2, axis2=-1), 0, atol=1e-13)
+        np.testing.assert_allclose(np.sum(vector*normal, axis=-1), 0, atol=1e-13)
+        transfer = _degree_transfer(vector, nonlinear, normal, theta, east)
+        np.testing.assert_allclose(-4*np.pi*transfer.sum(), np.sum(weights*work), atol=1e-12)
+        volume_work -= 4*np.pi*radial_weight*radius**2*transfer.sum()
+    assert abs(volume_work) < 1e-12
