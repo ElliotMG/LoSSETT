@@ -49,12 +49,15 @@ algebra and the proposed continuity-compatible vertical construction:
 ```bash
 PYTHONPATH=src:. python -m pytest -q \
   tests/test_spherical_analytic_transfer.py \
+  tests/test_spherical_anelastic_analytic.py \
   tests/test_symbolic_spherical_analytic.py \
   tests/test_symbolic_cartesian_analytic.py
 ```
 
-The FFT and pairwise refinement checks sample individual locations, and the
-vertical construction does not yet have a complete analytic transfer test.
+The continuity-compatible poloidal/radial test covers total, vertical-normal
+and mixed transfers for constant, linear and exponential density profiles.
+The FFT and pairwise refinement checks sample individual locations. A combined
+three-dimensional reference including the toroidal flow remains to be derived.
 The Cartesian symbolic check covers the existing affine manufactured fields;
 other analytic references still need to be inventoried for symbolic checks.
 
