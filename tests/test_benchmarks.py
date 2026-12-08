@@ -10,10 +10,12 @@ from benchmarks.cartesian_monc import main as cartesian_monc
 from benchmarks.cartesian_performance import main as cartesian_performance
 from benchmarks.fft_scaling import main as fft_scaling
 from benchmarks.harmonic_bandwidth import main as bandwidth_sweep
+from benchmarks.harmonic_input_bandwidth import main as input_bandwidth_sweep
 from benchmarks.harmonic_scaling import main as harmonic_scaling
 from benchmarks.harmonic_vertical import main as vertical_sweep
 from benchmarks.pairwise_scaling import main as pairwise_scaling
 from experiments.group_filter.pairwise_pilot.dyamond_fast_maps import MapCalculator
+from experiments.group_filter.harmonic_fixed_field_convergence import project_field
 from experiments.group_filter.harmonic_les_orientation import main as harmonic_les_orientation
 from tests.test_harmonic_manufactured_transfer import radial_flow_reference
 
@@ -107,6 +109,66 @@ def test_bandwidth_sweep_rejects_nonincreasing_degrees(tmp_path, monkeypatch):
                                     "--base-nlat", "17", "--base-nlon", "32"])
     with pytest.raises(SystemExit):
         bandwidth_sweep()
+    assert not output.exists()
+
+
+def test_input_bandwidth_sweep_uses_one_source_and_fixed_cli_grid(tmp_path, monkeypatch):
+    lat = np.linspace(-np.pi / 2, np.pi / 2, 17)
+    lon = np.arange(32) * 2 * np.pi / 32
+    latitude, longitude = np.meshgrid(lat, lon, indexing="ij")
+    factors = np.array([0.8, 1., 1.2])[:, None, None]
+    fields = {
+        "u": factors * np.cos(latitude),
+        "v": factors * np.sin(latitude) * np.cos(latitude),
+        "w": factors * (1. + np.sin(latitude) + 0.2 * np.cos(latitude)**4 * np.cos(4 * longitude)),
+    }
+    source, output = tmp_path / "input.nc", tmp_path / "sweep"
+    dataset = xr.Dataset(
+        {**{name: (("time", "pressure", "latitude", "longitude"), values[None],
+                   {"units": "m s-1"}) for name, values in fields.items()},
+         "reference_density": (("pressure",), [0.2, 0.3, 0.4], {"units": "kg m-3"})},
+        coords={"time": [np.datetime64("2020-09-01")],
+                "pressure": ("pressure", [150., 200., 250.], {"units": "hPa"}),
+                "latitude": ("latitude", np.rad2deg(lat), {"units": "degrees_north"}),
+                "longitude": ("longitude", np.rad2deg(lon), {"units": "degrees_east"})},
+        attrs={"reference_radius_m": 6384608.410513142, "reference_pressure_hpa": 150.},
+    )
+    dataset.to_netcdf(source)
+    monkeypatch.setattr("sys.argv", [
+        "benchmark", "--input", str(source), "--output-dir", str(output),
+        "--input-lmax", "2", "6", "--lmax", "6", "--nlat", "17", "--nlon", "32",
+        "--support-km", "2000",
+    ])
+    input_bandwidth_sweep()
+    report = json.loads((output / "summary.json").read_text())
+    assert report["input_lmax"] == [2, 6]
+    assert report["calculation_lmax"] == 6
+    assert report["input_sha256"]
+    with xr.open_dataset(output / "input_2.nc") as low, xr.open_dataset(output / "input_6.nc") as high:
+        xr.testing.assert_equal(low.latitude, high.latitude)
+        xr.testing.assert_equal(low.longitude, high.longitude)
+        xr.testing.assert_equal(low.reference_density, high.reference_density)
+        assert float(abs(low.w - high.w).max()) > 0.1
+        expected = project_field(dataset.isel(time=0), 2, 1)
+        actual = project_field(low.isel(time=0), 2, 1)
+        for expected_coefficients, actual_coefficients in zip(expected, actual):
+            np.testing.assert_allclose(actual_coefficients, expected_coefficients, rtol=0, atol=1e-12)
+    low, high = report["runs"]
+    assert np.asarray(low["difference_from_highest"]["2000"]["global"]["area_weighted_rms"]).shape == (2, 5)
+    assert np.max(low["difference_from_highest"]["2000"]["global"]["max_abs"]) > 0
+    assert np.max(high["difference_from_highest"]["2000"]["global"]["max_abs"]) == 0
+    with pytest.raises(FileExistsError):
+        input_bandwidth_sweep()
+
+
+def test_input_bandwidth_sweep_rejects_invalid_degrees(tmp_path, monkeypatch):
+    output = tmp_path / "sweep"
+    monkeypatch.setattr("sys.argv", [
+        "benchmark", "--input", "unused.nc", "--output-dir", str(output),
+        "--input-lmax", "6", "2", "--lmax", "6", "--nlat", "17", "--nlon", "32",
+    ])
+    with pytest.raises(SystemExit):
+        input_bandwidth_sweep()
     assert not output.exists()
 
 

@@ -122,6 +122,32 @@ questions. The summary records input and source hashes, Git state and host
 information. Per-run memory is the fixed-field driver's main-process peak,
 not the peak of its pairwise subprocesses.
 
+## Input-information bandwidth sweep
+
+```bash
+PYTHONPATH=src:. python -m benchmarks.harmonic_input_bandwidth \
+  --input /path/to/prepared-native-era5.nc --output-dir /path/to/new-results \
+  --input-lmax 31 63 127 255 --lmax 255 --nlat 257 --nlon 512 \
+  --support-km 1000 2000 --threads 1
+```
+
+Use the prepared native 0.25-degree tutorial input, not a resampled input.
+The benchmark projects its three levels once and truncates those same scalar
+and vector coefficients at each input degree, with a sharp cutoff rather
+than a taper. It synthesizes all fields on the same grid and runs the unified
+harmonic CLI with fixed calculation degree, physical scales and physics.
+The output includes each input and transfer, saved high-bandwidth
+coefficients, input checksum, Git state and component-wise area-weighted
+RMS and maximum differences against the highest cutoff, including latitude
+bands and poles. The highest-cutoff signal RMS is also reported.
+
+Increasing the cutoff changes the represented field. This is an
+input-information sensitivity experiment, not fixed-field grid convergence;
+the largest cutoff is a numerical comparison reference, not exact truth.
+The original ERA5 sampling and preparation, vertical stencil, reference
+atmosphere and calculation bandwidth can all limit the conclusion. Assess
+calculation-bandwidth convergence separately before interpreting the sweep.
+
 ## Manufactured vertical refinement
 
 ```bash
