@@ -39,6 +39,8 @@ harmonic calculations, and the spectral tests include local diagnostics.
 They do not establish convergence for arbitrary fields, grids or boundaries.
 The benchmark drivers below complement these small regression tests with
 explicit resolution, performance and real-field experiments.
+See the [validation test guide](../docs/validation-tests.md) for a
+purpose-based map of the broader tests and experiments.
 
 The spherical analytic-transfer checks separately cover degree-one poloidal
 and degree-two toroidal flows. They compare LES and increment transfers with
@@ -50,19 +52,62 @@ algebra and the proposed continuity-compatible vertical construction:
 PYTHONPATH=src:. python -m pytest -q \
   tests/test_spherical_analytic_transfer.py \
   tests/test_spherical_anelastic_analytic.py \
+  tests/test_spherical_combined_analytic.py \
+  tests/test_spherical_analytic_budget.py \
   tests/test_symbolic_spherical_analytic.py \
   tests/test_symbolic_cartesian_analytic.py
 ```
 
 The continuity-compatible poloidal/radial test covers total, vertical-normal
 and mixed transfers for constant, linear and exponential density profiles.
-The FFT and pairwise refinement checks sample individual locations. A combined
-three-dimensional reference including the toroidal flow remains to be derived.
-The Cartesian symbolic check covers the existing affine manufactured fields;
-other analytic references still need to be inventoried for symbolic checks.
+The full combined toroidal/poloidal/radial reference includes cross terms;
+harmonic, FFT and pairwise checks of that total sample individual locations.
+Symbolic checks also cover older radial, tensor-divergence and Cartesian
+manufactured references.
 The [analytic transfer reference](../docs/spherical-analytic-transfer-tests.md)
 defines the manufactured fields, exact LES and increment expressions,
 filter responses, component formulas and limitations.
+
+## Experimental shell-budget stencil diagnostic
+
+The [shell-budget driver](../experiments/group_filter/benchmark_harmonic_transfer_budget.py)
+evaluates a matched local budget with explicit endpoint, continuity and
+residual terms. For this experimental diagnostic, users can compare the
+original three-level stencil with a narrower stencil obtained by quadratically
+interpolating the same velocity data in pressure. This can reduce
+finite-difference product-rule error and make the budget more internally
+consistent for that reconstruction; it does not add atmospheric information
+or establish that the reconstructed budget is physically more accurate.
+
+The current driver is specialized to the first input time and the
+150/200/250 hPa levels, with a standard-atmosphere reference. It requires a
+matching full-grid transfer reference with the source, time, 200 hPa level,
+support radius, coordinates and input projection degree in its metadata.
+For example, with such a reference for 2000 km support:
+
+```bash
+PYTHONPATH=src:. python -m experiments.group_filter.benchmark_harmonic_transfer_budget \
+  --input /path/to/prepared-input.nc --reference /path/to/matching-transfer.nc \
+  --output /path/to/existing-output-dir/budget-original.nc \
+  --support-km 2000 --lmax 200 --vertical-step-fraction 1
+PYTHONPATH=src:. python -m experiments.group_filter.benchmark_harmonic_transfer_budget \
+  --input /path/to/prepared-input.nc --reference /path/to/matching-transfer.nc \
+  --output /path/to/existing-output-dir/budget-interpolated.nc \
+  --support-km 2000 --lmax 200 --vertical-step-fraction 0.1
+```
+
+The output filenames and corresponding JSON report filenames must be unused.
+The grid must resolve cubic products at the chosen degree; at degree 200
+the driver requires at least 603 latitudes and 1203 longitudes.
+The fraction 0.1 gives 195/200/205 hPa and is an illustration, not a
+universally recommended setting. Compare several fractions and report the
+original-stencil result, actual pressures, transfer and budget terms,
+continuity defect and residual. The driver records these in its output and
+report. Smaller fractions may encounter roundoff or other discretization
+limits. A smaller residual is not evidence of atmospheric vertical convergence:
+check independently resolved levels and reference-state sensitivity separately.
+This option belongs to the experimental budget driver, not the production
+`lossett` CLI.
 
 ## Coverage and remaining work
 

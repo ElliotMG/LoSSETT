@@ -133,13 +133,107 @@ The LES total, with \(\alpha=(1-h_2)/3\) and
 Its final two terms are the mixed and vertical-normal components,
 respectively, including the common \(-h_1\mu\) factor.
 
-A toroidal field \(a_T(r)\boldsymbol n\times B\boldsymbol n\) can be added
-without changing continuity, but its transfer cross terms with the
-poloidal/radial field have **not** yet been derived or tested. Transfers of
-the combined flow are not generally the sum of those of the separate flows.
 The [older pure radial test](../tests/test_harmonic_manufactured_transfer.py)
 is retained as a separate manufactured operator check; its prescribed
 radial flow alone generally does not satisfy anelastic continuity.
+
+## Full combined flow and its cross terms
+
+Take two orthogonal unit vectors \(\boldsymbol e,\boldsymbol p\), let
+\(B=\boldsymbol e\boldsymbol p^T+\boldsymbol p\boldsymbol e^T\),
+\(\mu=\boldsymbol e\cdot\boldsymbol n\), and set
+\[
+\boldsymbol u=\underbrace{t(r)\,\boldsymbol n\times B\boldsymbol n}_{\boldsymbol T}
++\underbrace{a(r)(I-\boldsymbol n\boldsymbol n^T)\boldsymbol e
++b(r)\mu\boldsymbol n}_{\boldsymbol P}.
+\]
+Here \(b\) is the continuity-compatible radial amplitude above; \(t\) is
+arbitrary. For \(\boldsymbol e=\boldsymbol e_z\) and
+\(\boldsymbol p=\boldsymbol e_x\), the toroidal components are exactly
+those in the horizontal section. In particular, adding this toroidal field
+does not change reference-mass continuity. The radial function \(b\) here
+is **not** the independently prescribed old radial-only test.
+
+The following finite polynomial formula is an exact analytic expression for
+the **full** continuum transfer, including every cross term. It avoids an
+impractically long coordinate expansion and holds at any origin. For a
+rotation \(Q\), write \(B_Q=QBQ^T\), \(\boldsymbol e_Q=Q\boldsymbol e\),
+and evaluate \(\boldsymbol T_Q,\boldsymbol P_Q\) at the origin with those
+rotated parameters. Let \(D_n\) denote differentiation in the Cartesian
+components of \(\boldsymbol n\), holding \(r\) fixed, and put
+\[
+E_{T,Q}=\operatorname{sym}\!\left[
+ \frac{D_n\boldsymbol T_Q}{r}(I-\boldsymbol n\boldsymbol n^T)
+ +(\partial_r\boldsymbol T_Q)\boldsymbol n^T\right],
+\quad
+E_{P,Q}=\operatorname{sym}\!\left[
+ \frac{D_n\boldsymbol P_Q}{r}(I-\boldsymbol n\boldsymbol n^T)
+ +(\partial_r\boldsymbol P_Q)\boldsymbol n^T\right].
+\]
+The radial derivatives use \(t',a'\) and
+\(b'=2a/r-(2/r+\rho'/\rho)b\). Let
+\(\delta T=\boldsymbol T_Q-\boldsymbol T_I\) and
+\(\delta P=\boldsymbol P_Q-\boldsymbol P_I\). Then
+\[
+\boxed{\Pi_{\rm inc}=-\frac12\mathcal F_G\!\left[
+(\delta T+\delta P)^T(E_{T,Q}+E_{P,Q})(\delta T+\delta P)\right].}
+\]
+The increment cross term, i.e. full minus each separate-flow transfer, is
+\[
+\boxed{\Pi_{{\rm inc},\times}=-\frac12\mathcal F_G\!\left[
+\delta T^TE_{P,Q}\delta T+2\delta T^TE_{T,Q}\delta P
++\delta P^TE_{T,Q}\delta P+2\delta T^TE_{P,Q}\delta P\right].}
+\]
+For LES put \(\bar T=\mathcal F_H(\boldsymbol T_Q)\),
+\(\bar P=\mathcal F_H(\boldsymbol P_Q)\),
+\(\bar E_T=\mathcal F_H(E_{T,Q})\) and similarly for \(P\), and define
+\[
+\begin{aligned}
+\tau_T&=\mathcal F_H(T_QT_Q^T)-\bar T\bar T^T,\\
+\tau_P&=\mathcal F_H(P_QP_Q^T)-\bar P\bar P^T,\\
+\tau_\times&=\mathcal F_H(T_QP_Q^T+P_QT_Q^T)
+              -\bar T\bar P^T-\bar P\bar T^T.
+\end{aligned}
+\]
+With \(A:B=\operatorname{tr}(A^TB)\), the full and cross transfers are
+\[
+\boxed{\Pi_{\rm LES}=-(\tau_T+\tau_P+\tau_\times):
+(\bar E_T+\bar E_P),\qquad
+\Pi_{{\rm LES},\times}=-(\tau_T:\bar E_P+\tau_P:\bar E_T+
+\tau_\times:(\bar E_T+\bar E_P)).}
+\]
+These are not merely formal filter integrals: for these polynomial fields
+\(\mathcal F_K\) is the following **finite exact sum**. Represent \(Q\) by
+a unit quaternion \(q=(q_0,q_1,q_2,q_3)\), and let
+\(P(q)=\sum_{\alpha}p_\alpha q_0^{\alpha_0}\cdots q_3^{\alpha_3}\).
+For \(k_\ell\) equal to \(h_\ell\) or \(g_\ell\), respectively,
+\[
+\mathcal F_K(P)=\sum_{\ell=0}^{6}(2\ell+1)k_\ell
+\sum_\alpha p_\alpha\sum_{j=0}^{\ell}
+(-1)^j\binom{2\ell-j}{j}2^{2\ell-2j}
+M(\alpha_0+2\ell-2j,\alpha_1,\alpha_2,\alpha_3),
+\]
+where \(M(\gamma)=0\) if any exponent is odd, and otherwise
+\[
+M(\gamma)=\frac{\prod_{i=0}^3(1/2)_{\gamma_i/2}}
+{(2)_{\sum_i\gamma_i/2}}.
+\]
+\((x)_n\) denotes the rising factorial. The character polynomial in the
+sum is \(U_{2\ell}(q_0)\), and the degree-six limit covers all cubic
+products of the degree-one and degree-two input fields. Thus the formulas
+specify the coefficients algebraically in the normalized filter responses;
+only the responses and the density-dependent radial amplitude need numerical
+quadrature for the test kernel and profiles.
+
+[spherical_combined_reference.py](../tests/spherical_combined_reference.py)
+implements these exact quaternion moments in SymPy, independently of the
+filter backends. [test_spherical_combined_analytic.py](../tests/test_spherical_combined_analytic.py)
+checks the pure-flow limits, nonzero cross terms and full totals against
+harmonic calculations with vertical refinement for all three densities.
+FFT and pairwise totals also refine toward the reference at a selected
+point for each density; a second non-axisymmetric point is checked with
+the harmonic backend. These are pointwise checks of the full total, not yet
+global combined-flow or individual combined-component convergence tests.
 
 ## What is checked
 
@@ -155,8 +249,46 @@ second-order convergence under vertical-stencil halving for total,
 vertical-normal and mixed transfer. FFT and pairwise tests demonstrate
 refinement at a selected point per case, not global convergence. The
 [spherical SymPy checks](../tests/test_symbolic_spherical_analytic.py)
-independently verify the relevant angular projections, moments and
-continuity identities; the [Cartesian checks](../tests/test_symbolic_cartesian_analytic.py)
-cover existing affine fields. Not every older analytic test has yet been
-covered symbolically. These manufactured checks do not establish convergence
+independently verify angular projections, moments, older radial and
+tensor-divergence references and continuity identities; the
+[Cartesian checks](../tests/test_symbolic_cartesian_analytic.py) cover affine
+and sinusoidal anelastic fields. These manufactured checks do not establish convergence
 for arbitrary real fields, vertical sampling, kernels or boundaries.
+
+## Matched shell-budget reference
+
+The [analytic budget checks](../tests/test_spherical_analytic_budget.py)
+apply the experimental matched identity to the continuity-compatible
+poloidal/radial field above. The continuous pressure is defined independently
+by \(dp/dr=-\rho\) with unit gravity; each vertical stencil samples the
+continuous velocity, density and pressure at genuinely different heights.
+The identity is \(D_G-\Pi_H=\operatorname{div}_\rho\boldsymbol B+
+\mathrm{endpoint}+\mathrm{continuity}\); the continuum continuity term
+vanishes for this field.
+
+An independent [symbolic reference](../tests/spherical_analytic_budget_reference.py)
+constructs the matched transport flux \(\boldsymbol B=f(r,\mu)\boldsymbol e+
+g(r,\mu)\boldsymbol n\) using first-, second- and third-degree moments of the
+rotated poloidal axis. It evaluates its horizontal and radial divergences as
+\[
+\operatorname{div}_h\boldsymbol B=
+\frac{(1-\mu^2)f_\mu-2\mu f}{r},\qquad
+\operatorname{div}_{\rho,r}\boldsymbol B=
+\mu f_r+g_r+\left(\frac2r+\frac{\rho'}{\rho}\right)(\mu f+g).
+\]
+The endpoint is derived from the continuum advective acceleration. SymPy
+verifies that these expressions and the independent analytic increment and
+LES transfers satisfy the matched identity for general amplitudes and
+density gradients, subject to anelastic continuity and \(g_\ell=h_\ell^2\).
+In the numerical checks the continuum continuity correction is zero; the
+nonzero discrete correction and defect converge toward zero.
+
+For constant, linear and exponential density, the full-map transfer,
+radial-divergence, endpoint, continuity-correction and residual errors
+decrease approximately quadratically as the height step is halved. The
+horizontal-divergence error is already at the angular-quadrature floor.
+The same vertical refinement is tested for the combined toroidal/poloidal/
+radial field, including its nonzero analytic transfer cross terms at one
+origin and its full-map budget residual. The individual combined-flow budget
+terms do not yet have independent analytic references, and none of these
+manufactured checks establishes convergence on real atmospheric levels.

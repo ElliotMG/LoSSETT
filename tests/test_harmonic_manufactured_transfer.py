@@ -1,29 +1,17 @@
 import numpy as np
 import pytest
-from scipy.integrate import quad
 
 from experiments.group_filter.harmonic_increment_filter import calculate_increment
 from experiments.group_filter.harmonic_les_filter import calculate_les
 from experiments.group_filter.harmonic_les_orientation import calculate_les_with_orientation
 from lossett.calc.group_filter import group_filter_shell
-
-
-def mollifier_response(scale, degree):
-    def multiplier(degree):
-        def integrand(theta):
-            profile = np.exp(-1 / (1 - (theta / (2 * scale))**2))
-            return profile * np.sin(theta) * np.polynomial.legendre.Legendre.basis(degree)(np.cos(theta))
-
-        return quad(integrand, 0, 2 * scale, epsabs=1e-13)[0]
-
-    h = np.array([multiplier(order) for order in range(degree + 1)])
-    return h / h[0]
+from tests.spherical_analytic_support import compact_mollifier_responses
 
 
 def radial_flow_reference(latitude, longitude, pressure, density, gravity, amplitudes, radius, scale):
     """Analytic transfers for w=A(p) sin(latitude), u=v=0."""
     mu = np.broadcast_to(np.sin(latitude)[:, None], (len(latitude), len(longitude)))
-    h = mollifier_response(scale, 3)
+    h = compact_mollifier_responses(scale, 3)
     g = h**2  # The increment kernel is the convolution H * H.
     p2 = (3 * mu**2 - 1) / 2
     p3 = (5 * mu**3 - 3 * mu) / 2
@@ -98,7 +86,7 @@ def test_shallow_boussinesq_radial_flow_and_height_pressure_equivalence():
     w = amplitudes[:, None, None] * mu
     zero = np.zeros_like(w)
     scale = 0.35
-    h = mollifier_response(scale, 3)
+    h = compact_mollifier_responses(scale, 3)
     g = h**2
     p2 = (3 * mu**2 - 1) / 2
     p3 = (5 * mu**3 - 3 * mu) / 2
@@ -163,7 +151,7 @@ def test_three_dimensional_les_against_pairwise_filter_and_analytic_strain():
                 + radial[1] * x[..., None] * normal)
     product = velocity[..., :, None] * velocity[..., None, :]
     area = np.broadcast_to(weights[:, None] * (2 * np.pi / len(target_lon)), x.shape)
-    h = mollifier_response(scale, 2)
+    h = compact_mollifier_responses(scale, 2)
     rates = [-density[1] * gravity * (profile[2] - profile[0]) / (pressure[2] - pressure[0])
              for profile in (rotation, divergence, radial)]
 

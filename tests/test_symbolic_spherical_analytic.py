@@ -1,6 +1,7 @@
 """Symbolic checks independent of the spherical filtering implementations."""
 
 import sympy as sp
+import numpy as np
 
 
 def test_toroidal_group_projections_and_increment_expression():
@@ -217,3 +218,155 @@ def test_poloidal_and_radial_field_satisfies_spherical_anelastic_continuity():
     )
     assert sp.simplify(divergence) == 0
     assert sp.simplify(radial_amplitude.subs(radius, surface)) == 0
+
+
+def test_legacy_axisymmetric_three_dimensional_strain():
+    phi, radius = sp.symbols("phi r", real=True, nonzero=True)
+    rotation, divergence, radial, dr_rotation, dr_divergence, dr_radial = sp.symbols(
+        "rotation divergence radial dr_rotation dr_divergence dr_radial", real=True
+    )
+    h1, h2 = sp.symbols("h1 h2", real=True)
+    mu, cosine = sp.sin(phi), sp.cos(phi)
+    u = h1 * rotation * cosine
+    v = h2 * divergence * mu * cosine
+    w = h1 * radial * mu
+    actual = sp.Matrix([
+        [(w - v * sp.tan(phi)) / radius, 0,
+         (h1 * dr_rotation * cosine - u / radius) / 2],
+        [0, (sp.diff(v, phi) + w) / radius,
+         (h2 * dr_divergence * mu * cosine - v / radius + sp.diff(w, phi) / radius) / 2],
+        [(h1 * dr_rotation * cosine - u / radius) / 2,
+         (h2 * dr_divergence * mu * cosine - v / radius + sp.diff(w, phi) / radius) / 2,
+         h1 * dr_radial * mu],
+    ])
+    expected = sp.Matrix([
+        [(radial*h1*mu - divergence*h2*mu**2)/radius, 0,
+         h1*cosine*(dr_rotation - rotation/radius)/2],
+        [0, (radial*h1*mu + divergence*h2*(1 - 2*mu**2))/radius,
+         cosine*(h2*mu*(dr_divergence - divergence/radius) + radial*h1/radius)/2],
+        [h1*cosine*(dr_rotation - rotation/radius)/2,
+         cosine*(h2*mu*(dr_divergence - divergence/radius) + radial*h1/radius)/2,
+         dr_radial*h1*mu],
+    ])
+    assert all(sp.trigsimp(value) == 0 for value in actual - expected)
+
+
+def test_legacy_radial_flow_discrete_transfer_reference(monkeypatch):
+    from tests.test_harmonic_manufactured_transfer import radial_flow_reference
+
+    mu, t = sp.symbols("mu t", real=True)
+    h1, h2, h3 = sp.Rational(3, 5), sp.Rational(2, 5), sp.Rational(1, 5)
+    g1, g2, g3 = h1**2, h2**2, h3**2
+    moments = (1, g1*mu, (1 + 2*g2*sp.legendre(2, mu))/3,
+               (3*g1*mu + 2*g3*sp.legendre(3, mu))/5)
+
+    def average(polynomial):
+        return sum(coefficient * moments[power[0]]
+                   for power, coefficient in sp.Poly(polynomial, t).terms())
+
+    amplitudes = [sp.Rational(4, 5), sp.Integer(1), sp.Rational(6, 5)]
+    pressure = [sp.Integer(1), sp.Integer(2), sp.Integer(3)]
+    density = [sp.Rational(11, 10), sp.Rational(13, 10), sp.Rational(8, 5)]
+    gravity, radius = sp.Rational(4, 5), sp.Rational(21, 5)
+    a = amplitudes[1]
+    rate = -density[1]*gravity*(amplitudes[2] - amplitudes[0])/(pressure[2] - pressure[0])
+    log_rate = -density[1]*gravity*sp.log(density[2]/density[0])/(pressure[2] - pressure[0])
+    second = average((t - mu)**2)
+    third = average((t - mu)**3)
+    flux_rate = -density[1]*gravity*(amplitudes[2]**3 - amplitudes[0]**3)*third / (
+        pressure[2] - pressure[0])
+    vertical = -(flux_rate + 3*rate*mu*a**2*second + 2*a**3*third/radius
+                 + log_rate*(a**3*third + a**3*mu*second))/4
+    mixed = -a**3*mu*second/(2*radius)
+    stress = a**2*((1 + 2*h2*sp.legendre(2, mu))/3 - h1**2*mu**2)
+    les = -stress*h1*mu*rate
+    values = np.array([-1., -0.3, 0.4, 1.])
+    monkeypatch.setattr("tests.test_harmonic_manufactured_transfer.compact_mollifier_responses",
+                        lambda _scale, _degree: np.array([1., float(h1), float(h2), float(h3)]))
+    expected_les, expected_increment = radial_flow_reference(
+        np.arcsin(values), np.array([0.]), np.asarray(pressure, dtype=float),
+        np.asarray(density, dtype=float), float(gravity), np.asarray(amplitudes, dtype=float),
+        float(radius), 0.7,
+    )
+    for actual, symbolic in ((expected_les[:, 0, 0], les),
+                             (expected_increment[:, 0, 0], vertical + mixed),
+                             (expected_increment[:, 0, 3], vertical),
+                             (expected_increment[:, 0, 4], mixed)):
+        np.testing.assert_allclose(actual, sp.lambdify(mu, symbolic, "numpy")(values),
+                                   rtol=1e-13, atol=1e-14)
+
+
+def test_legacy_tensor_divergence_manufactured_fields():
+    phi, lon, radius, response = sp.symbols("phi lon R h", real=True, nonzero=True)
+    s, c = sp.sin(phi), sp.cos(phi)
+    cases = (
+        (response*100*s, 0, response*100*s, 0, response*100*c/radius),
+        ((1-response)*100/3, 0, response*100*c*c + (1-response)*100/3,
+         0, -response*300*s*c/radius),
+        (response*200*s*sp.cos(2*lon), -response*100*(1+s*s)*sp.sin(2*lon),
+         -response*200*s*sp.cos(2*lon), -response*400*s*c*sp.sin(2*lon)/radius,
+         -response*400*c*sp.cos(2*lon)/radius),
+    )
+    for ee, en, nn, expected_east, expected_north in cases:
+        east = (sp.diff(ee, lon)/c + sp.diff(en, phi) - 2*sp.tan(phi)*en)/radius
+        north = (sp.diff(en, lon)/c + sp.diff(nn, phi) + sp.tan(phi)*(ee - nn))/radius
+        assert sp.trigsimp(east - expected_east) == 0
+        assert sp.trigsimp(north - expected_north) == 0
+
+
+def test_legacy_spherical_gradient_and_radial_shell_integrals():
+    phi, lon, radius, amplitude, bearing, a, b = sp.symbols(
+        "phi lon R A theta a b", real=True, nonzero=True
+    )
+    for east, north, expected_divergence, expected_curl in (
+        (0, amplitude*sp.cos(phi), -2*amplitude*sp.sin(phi)/radius, 0),
+        (-amplitude*sp.cos(phi), 0, 0, -2*amplitude*sp.sin(phi)/radius),
+    ):
+        divergence = (sp.diff(east, lon) + sp.diff(north*sp.cos(phi), phi))/(radius*sp.cos(phi))
+        curl = (sp.diff(north, lon) - sp.diff(east*sp.cos(phi), phi))/(radius*sp.cos(phi))
+        assert sp.trigsimp(divergence - expected_divergence) == 0
+        assert sp.trigsimp(curl - expected_curl) == 0
+    longitudinal = a + b*sp.cos(bearing)
+    integrand = longitudinal**3
+    expected = 2*sp.pi*(a**3 + sp.Rational(3, 2)*a*b**2)
+    assert sp.simplify(sp.integrate(integrand, (bearing, 0, 2*sp.pi)) - expected) == 0
+
+
+def test_legacy_degree_one_and_two_harmonic_flow_divergence():
+    x, y, z, ax, ay, az = sp.symbols("x y z ax ay az", real=True)
+    n = sp.Matrix([x, y, z])
+    axis = sp.Matrix([ax, ay, az])
+    projection = sp.eye(3) - n*n.T
+
+    def on_sphere(expression):
+        return sp.reduced(sp.expand(expression), [x*x + y*y + z*z - 1], x, y, z)[1]
+
+    for scalar, degree in ((axis.dot(n), 1), (x*z, 2)):
+        gradient = projection*sp.Matrix([sp.diff(scalar, coordinate) for coordinate in n])
+        rotation = n.cross(gradient)
+        divergence = sp.trace(projection*gradient.jacobian(n))
+        rotated_divergence = sp.trace(projection*rotation.jacobian(n))
+        assert on_sphere(divergence + degree*(degree+1)*scalar) == 0
+        assert on_sphere(rotated_divergence) == 0
+
+
+def test_legacy_spherical_anelastic_budget_manufactured_field():
+    x, y, z = sp.symbols("x y z", real=True)
+    coordinates = sp.Matrix([x, y, z])
+    r2 = coordinates.dot(coordinates)
+    potential = x + x*y + x*z + y*z + sp.Rational(3, 10)*z*z
+    dp = sp.Matrix([sp.diff(potential, coordinate) for coordinate in coordinates])
+    hessian = dp.jacobian(coordinates)
+    mass = sp.Matrix([2*y*potential + r2*dp[1], -2*x*potential - r2*dp[0], 0])
+    expected_derivative = sp.zeros(3)
+    expected_derivative[0, :] = (2*sp.Matrix([[0, 1, 0]])*potential
+                                + 2*y*dp.T + 2*coordinates.T*dp[1] + r2*hessian[1, :])
+    expected_derivative[1, :] = -(2*sp.Matrix([[1, 0, 0]])*potential
+                                 + 2*x*dp.T + 2*coordinates.T*dp[0] + r2*hessian[0, :])
+    assert all(sp.expand(value) == 0 for value in mass.jacobian(coordinates) - expected_derivative)
+    assert sp.expand(sp.trace(mass.jacobian(coordinates))) == 0
+    rho = 1 + r2
+    velocity = mass/rho
+    expected_gradient = expected_derivative/rho - mass*(2*coordinates).T/rho**2
+    assert all(sp.simplify(value) == 0 for value in velocity.jacobian(coordinates) - expected_gradient)
+    assert sp.simplify(sum(sp.diff(rho*velocity[i], coordinates[i]) for i in range(3))) == 0

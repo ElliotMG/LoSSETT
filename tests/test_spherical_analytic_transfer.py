@@ -2,25 +2,13 @@
 
 import numpy as np
 import pytest
-from scipy.integrate import quad
 
 from lossett.calc.harmonic_increment_filter import calculate_increment as harmonic_increment
 from lossett.calc.harmonic_les_filter import calculate_les as harmonic_les
 from lossett.calc.spherical_fft_increment_filter import calculate_increment as fft_increment
 from lossett.calc.spherical_fft_les_filter import calculate_les as fft_les
 from lossett.calc.spherical_pairwise_filter import PairwiseMap
-
-
-def responses(scale):
-    def integral(degree):
-        def integrand(theta):
-            profile = np.exp(-1 / (1 - (theta / (2 * scale))**2))
-            return profile * np.sin(theta) * np.polynomial.legendre.Legendre.basis(degree)(np.cos(theta))
-
-        return quad(integrand, 0, 2 * scale, epsabs=1e-13, epsrel=1e-13)[0]
-
-    h = np.array([integral(degree) for degree in range(5)])
-    return h / h[0]
+from tests.spherical_analytic_support import compact_mollifier_responses
 
 
 def toroidal_case(nlat, scale):
@@ -66,7 +54,7 @@ def poloidal_references(mu, amplitude, radius, h, g):
 def test_toroidal_harmonic_transfers_match_closed_form(scale, degree):
     args, amplitude, radius, field = toroidal_case(2 * degree + 1, scale)
     options = dict(lmax=degree, coordinate_type="height", fluid="boussinesq", atmosphere="deep")
-    h = responses(scale)
+    h = compact_mollifier_responses(scale, 4)
     les = -amplitude**3 * h[2] / radius * ((3*h[2] + 4*h[4]) / 7 - h[2]**2) * field
     assert np.max(np.abs(les)) > 1e-6
     actual_les = harmonic_les(*args, **options)[0]
@@ -85,7 +73,7 @@ def test_toroidal_harmonic_transfers_match_closed_form(scale, degree):
 
 def test_toroidal_fft_and_pairwise_converge_to_closed_form():
     scale = 0.55
-    h = responses(scale)
+    h = compact_mollifier_responses(scale, 4)
     g = h**2
     options = dict(coordinate_type="height", fluid="boussinesq", atmosphere="deep",
                    quadrature_tolerance=0.1)
@@ -114,7 +102,7 @@ def test_toroidal_fft_and_pairwise_converge_to_closed_form():
 def test_poloidal_harmonic_transfers_match_closed_form(scale, degree):
     args, amplitude, radius, mu = poloidal_case(2 * degree + 1, scale)
     options = dict(lmax=degree, coordinate_type="height", fluid="boussinesq", atmosphere="deep")
-    h = responses(scale)
+    h = compact_mollifier_responses(scale, 4)
     les, _ = poloidal_references(mu, amplitude, radius, h, h)
     assert np.max(np.abs(les)) > 1e-6
     np.testing.assert_allclose(harmonic_les(*args, **options)[0][..., 0], les, rtol=0, atol=1e-11)
@@ -129,7 +117,7 @@ def test_poloidal_harmonic_transfers_match_closed_form(scale, degree):
 
 def test_poloidal_fft_and_pairwise_converge_to_closed_form():
     scale = 0.55
-    h = responses(scale)
+    h = compact_mollifier_responses(scale, 4)
     options = dict(coordinate_type="height", fluid="boussinesq", atmosphere="deep",
                    quadrature_tolerance=0.1)
     errors = {"fft_les": [], "pairwise_les": [], "fft_increment": [], "pairwise_increment": []}

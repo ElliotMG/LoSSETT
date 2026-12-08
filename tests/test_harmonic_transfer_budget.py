@@ -38,6 +38,25 @@ def test_budget_rejects_insufficient_cubic_resolution():
                          values, values, values, 0.7, lmax=6)
 
 
+def test_vertical_product_rule_residual_decreases_with_stencil_spacing():
+    lat = np.linspace(-np.pi / 2, np.pi / 2, 25)
+    lon = np.arange(48) * 2 * np.pi / 48
+    latitude, longitude = np.meshgrid(lat, lon, indexing="ij")
+    base = (np.cos(latitude), np.cos(latitude) * np.cos(longitude),
+            np.sin(latitude) + 0.2 * np.cos(latitude) * np.cos(longitude))
+    residuals = []
+    for step in (0.08, 0.04, 0.02):
+        z = np.array([-step, 0., step])
+        amplitudes = (1 + 0.5 * z)[:, None, None]
+        fields = [amplitudes * component for component in base]
+        result = calculate_budget(lat, lon, 2 + z, 1 - z, [1., 1., 1.], 1.,
+                                  *fields, 0.7, lmax=5)
+        residuals.append(np.max(np.abs(result["residual"])))
+    assert residuals[0] > 1e-7
+    assert residuals[1] < 0.3 * residuals[0]
+    assert residuals[2] < 0.3 * residuals[1]
+
+
 def test_real_budget_driver_saves_fields_and_spectrum(tmp_path, monkeypatch):
     latitude = np.linspace(-90, 90, 33)
     longitude = np.arange(64) * 360 / 64 - 180

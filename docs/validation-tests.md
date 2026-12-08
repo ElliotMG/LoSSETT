@@ -1,0 +1,132 @@
+# Validation tests and experiments
+
+This guide groups existing checks by their scientific or software purpose.
+Groups overlap: a manufactured test may exercise a particular backend, and
+an experiment can have its own small regression tests. No group replaces
+the full test suite. For benchmark commands, see the
+[benchmark guide](../benchmarks/README.md).
+
+## Analytic and manufactured transfer
+
+- Cartesian filtering, affine flows and the anelastic local identity:
+  [test_cartesian_filter.py](../tests/test_cartesian_filter.py) and
+  [test_symbolic_cartesian_analytic.py](../tests/test_symbolic_cartesian_analytic.py).
+- Spherical toroidal, poloidal and continuity-compatible radial flows:
+  [test_spherical_analytic_transfer.py](../tests/test_spherical_analytic_transfer.py),
+  [test_spherical_anelastic_analytic.py](../tests/test_spherical_anelastic_analytic.py),
+  [test_spherical_combined_analytic.py](../tests/test_spherical_combined_analytic.py),
+  [test_harmonic_manufactured_transfer.py](../tests/test_harmonic_manufactured_transfer.py)
+  and [test_symbolic_spherical_analytic.py](../tests/test_symbolic_spherical_analytic.py).
+  Their fields and limitations are in the
+  [spherical analytic reference](spherical-analytic-transfer-tests.md).
+- Other spherical manufactured flows, differential operators and radial-bin
+  integration: [test_group_les_workflow.py](../tests/test_group_les_workflow.py),
+  [test_spherical_differential_operators.py](../tests/test_spherical_differential_operators.py)
+  and [test_radial_binning.py](../tests/test_radial_binning.py).
+
+## Conservation, local budgets and spectral identities
+
+- Local and spectral relationships:
+  [test_spherical_flux_identities.py](../tests/test_spherical_flux_identities.py),
+  [test_filter_spectral_correspondence.py](../tests/test_filter_spectral_correspondence.py),
+  [test_spherical_spectral_flux.py](../tests/test_spherical_spectral_flux.py)
+  and [test_spherical_filter_spectra.py](../tests/test_spherical_filter_spectra.py).
+- Spherical matched local budgets and shell spectral work:
+  [test_harmonic_transfer_budget.py](../tests/test_harmonic_transfer_budget.py)
+  tests the experimental
+  [budget driver](../experiments/group_filter/benchmark_harmonic_transfer_budget.py).
+  Its explicit continuity and residual terms must be inspected; it is not a
+  full-volume conservation test.
+  At 200 hPa in a DYAMOND snapshot, degree-200 residual RMS decreased from
+  0.00194 to 0.000000902 m² s⁻³ at 2000 km support and from 0.00203 to
+  0.000000938 m² s⁻³ at 4000 km when the three-level stencil was narrowed
+  from 150/200/250 to 199/200/201 hPa. The narrower levels are quadratic
+  interpolations of the same three observations, not independently resolved
+  atmospheric data. This strongly implicates vertical discretization in the
+  local residual, but does not establish true atmospheric vertical convergence.
+  [test_spherical_analytic_budget.py](../tests/test_spherical_analytic_budget.py)
+  independently checks the continuum horizontal and radial flux divergence,
+  endpoint and transfer terms for the anelastic poloidal/radial flow, including
+  a symbolic identity check. It samples the continuous field at successively
+  closer levels for constant, linear and exponential density and demonstrates
+  second-order vertical convergence. For the combined toroidal/poloidal/radial
+  flow it also checks the analytic total transfers at one non-axisymmetric
+  point and global budget residual refinement; its separate budget terms do
+  not yet have independent combined-flow analytic references.
+- Cartesian C-grid reconstruction and local budgets:
+  [test_monc_discretization_checks.py](../tests/test_monc_discretization_checks.py)
+  and [test_monc_identity_pilot.py](../tests/test_monc_identity_pilot.py).
+  The separate [Cartesian experiments](../experiments/cartesian/) retain
+  native-continuity, reconstruction, collocation and transport comparisons.
+
+## Kernels, backend agreement and convergence
+
+- Group filtering and increments:
+  [test_group_filter.py](../tests/test_group_filter.py),
+  [test_group_increments.py](../tests/test_group_increments.py),
+  [test_outer_increment_moments.py](../tests/test_outer_increment_moments.py),
+  [test_global_increment_path.py](../tests/test_global_increment_path.py) and
+  [test_transfer_block.py](../tests/test_transfer_block.py).
+- Harmonic, FFT and pairwise implementations:
+  [test_harmonic_vector_filter.py](../tests/test_harmonic_vector_filter.py),
+  [test_harmonic_increment_filter.py](../tests/test_harmonic_increment_filter.py),
+  [test_harmonic_shallow_pairwise.py](../tests/test_harmonic_shallow_pairwise.py),
+  [test_fft_les_filter.py](../tests/test_fft_les_filter.py),
+  [test_fft_increment_split.py](../tests/test_fft_increment_split.py) and
+  [test_fft_kernel_cache.py](../tests/test_fft_kernel_cache.py).
+- Fixed-input grid convergence:
+  [test_harmonic_fixed_field_convergence.py](../tests/test_harmonic_fixed_field_convergence.py);
+  driver regressions and distinct bandwidth/vertical experiments:
+  [test_benchmarks.py](../tests/test_benchmarks.py).
+- Filter and tensor commutation:
+  [test_filter_commutation.py](../tests/test_filter_commutation.py),
+  [test_spherical_vector_filter.py](../tests/test_spherical_vector_filter.py)
+  and [test_flowsieve_tensor_commutation.py](../tests/test_flowsieve_tensor_commutation.py).
+
+## Geometry, quadrature and increments
+
+[test_spherical_geometry.py](../tests/test_spherical_geometry.py),
+[test_geometry_vs_reference.py](../tests/test_geometry_vs_reference.py),
+[test_geometry_archive.py](../tests/test_geometry_archive.py),
+[test_angular_integration.py](../tests/test_angular_integration.py),
+[test_angular_quadrature.py](../tests/test_angular_quadrature.py),
+[test_angular_weights.py](../tests/test_angular_weights.py) and
+[test_field_increments.py](../tests/test_field_increments.py) check
+complementary geometric and integration operations.
+
+## Real data, workflows and interfaces
+
+Input preparation and real-field benchmarks are covered by
+[test_benchmark_regridding.py](../tests/test_benchmark_regridding.py),
+[test_convert_dyamond_benchmark.py](../tests/test_convert_dyamond_benchmark.py),
+[test_real_benchmark.py](../tests/test_real_benchmark.py),
+[test_regional_n1280_month.py](../tests/test_regional_n1280_month.py),
+[test_regional_pairwise_map.py](../tests/test_regional_pairwise_map.py) and
+[test_plot_transfer_comparison.py](../tests/test_plot_transfer_comparison.py).
+
+CLI, output and tutorial workflows are covered by
+[test_unified_cli.py](../tests/test_unified_cli.py),
+[test_unified_cli_cartesian.py](../tests/test_unified_cli_cartesian.py),
+[test_unified_cli_scales.py](../tests/test_unified_cli_scales.py),
+[test_group_workflow.py](../tests/test_group_workflow.py),
+[test_group_les_workflow.py](../tests/test_group_les_workflow.py),
+[test_harmonic_workflow.py](../tests/test_harmonic_workflow.py),
+[test_transfer_output.py](../tests/test_transfer_output.py) and
+[test_era5_tutorial.py](../tests/test_era5_tutorial.py).
+
+The [group-filter experiments](../experiments/group_filter/) contain
+additional prototypes, checks and experimental tests. They are intentionally
+retained separately from production backend tests because their reference,
+scope or discretization can differ.
+
+## Naming and consolidation
+
+For new tests use `test_<geometry-or-backend>_<purpose>.py` when useful,
+and descriptive `test_<field>_<behavior>` functions. Name benchmark drivers
+for their geometry/backend and controlled variable, for example
+`harmonic_input_bandwidth.py`. Put shared test fixtures and exact-reference
+support outside collected `test_*.py` modules. Keep analytic formulas,
+independent physical-space references, different discretizations and
+experiments separate even when their assertions overlap. Before renaming an
+existing experiment, check scripts, documentation, imports and externally
+recorded commands; avoid invalidating reproducibility merely for consistency.

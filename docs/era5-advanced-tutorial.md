@@ -12,6 +12,37 @@ standard-atmosphere profile is not an ERA5 density or geopotential field.
 These comparisons illustrate sensitivity to choices, not which approximation
 is accurate for the atmosphere.
 
+## Check resolution sensitivity
+
+Before interpreting a regional decomposition, read the
+[measured input-bandwidth and vertical-stencil sensitivities](era5-tutorial.md#resolution-and-sensitivity-warning).
+In the three 200 hPa snapshots examined there, the increment transfer was
+more sensitive than LES to sharp input cutoffs, with the mixed component
+dominating the increment map difference. These examples do not establish a
+general ordering or an error bound, and sharp cutoffs are not the same as
+the tutorial's tapered grids.
+
+For a reproducible controlled comparison, the
+[input-bandwidth benchmark](../benchmarks/README.md#input-information-bandwidth-sweep)
+holds the calculation grid and degree fixed while changing a sharp cutoff
+on the same native-resolution input. Its component-summary command reports
+the mixed and combined non-mixed differences. It runs **global** calculations:
+the regional output window used below is not sufficient for that analysis.
+Compare calculation bandwidth and independently sampled vertical levels
+separately; interpolating the existing three levels does not add vertical
+information. These studies can be expensive in memory and time.
+
+Do not treat interpolation onto a narrower stencil as a way to improve the
+physical vertical gradient. For the same three-point quadratic reconstruction,
+the central velocity derivative is unchanged by resampling that quadratic.
+Differentiating a nonlinear flux formed from the interpolated velocities can
+reduce a discrete product-rule residual without recovering the missing vertical
+structure. Use independently resolved levels and compare stencils or
+derivative schemes where available. For users investigating budget
+consistency, the [experimental shell-budget diagnostic](../benchmarks/README.md#experimental-shell-budget-stencil-diagnostic)
+documents how to compare the original and interpolated stencils and report
+their limitations; it is not an option of the production CLI.
+
 ## Run a controlled set of cases
 
 The function below keeps the data, level, output region, kernel relationship

@@ -9,7 +9,7 @@ from lossett.calc.harmonic_les_filter import calculate_les
 from lossett.calc.spherical_fft_increment_filter import calculate_increment as fft_increment
 from lossett.calc.spherical_fft_les_filter import calculate_les as fft_les
 from lossett.calc.spherical_pairwise_filter import PairwiseMap
-from tests.test_spherical_analytic_transfer import responses
+from tests.spherical_analytic_support import compact_mollifier_responses
 
 
 SURFACE, HEIGHT, PEAK, SCALE = 5., 1.5, 4., 0.55
@@ -48,7 +48,7 @@ def continuum_reference(profile, mu):
     da = horizontal_rate(HEIGHT)
     db = 2*a/radius - (2/radius + log_rate)*b
     shear = da + (b - a)/radius
-    h = responses(SCALE)
+    h = compact_mollifier_responses(SCALE, 4)
     g = h**2
     p2, p3 = (3*mu**2 - 1)/2, (5*mu**3 - 3*mu)/2
     mean1 = g[1] * mu
