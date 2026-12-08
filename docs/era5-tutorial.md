@@ -54,6 +54,45 @@ between their transfers are not solely numerical grid effects. These fields
 are intended to demonstrate the CLI, not establish scientifically converged
 transfers. The input records these assumptions and the grid spacing.
 
+## Resolution and sensitivity warning
+
+**The default 1° grid is for a quick demonstration.** Coarsening removes
+velocity information that can matter to the transfer, even at large filter
+scales. The native 0.25° grid retains more of the available input, but it is
+not automatically converged.
+
+For this same 200 hPa snapshot, a separate experiment sharply truncated the
+native input to spherical-harmonic degrees 127 and 255, keeping the
+calculation grid and degree fixed. The global area-weighted RMS differences
+between the total-transfer maps, divided by the RMS of the degree-255 map,
+were:
+
+| G support radius | Increment | LES |
+| --- | ---: | ---: |
+| 1000 km | 32.1% | 4.1% |
+| 2000 km | 32.0% | 1.2% |
+
+These are map-difference RMS ratios, not pointwise errors or error estimates.
+The increment difference was dominated by the mixed component in this case.
+This was one snapshot; degree 255 is a comparison reference, not proven
+converged, and the result does not establish a general ordering of the two
+diagnostics. The experiment used sharp spectral cutoffs, not the tutorial's
+cosine-tapered grids, so the percentages are **not** direct estimates of the
+error from choosing 1° instead of 0.25°. See the reproducible
+[input-bandwidth benchmark](../benchmarks/README.md#input-information-bandwidth-sweep).
+
+Vertical sampling matters too. For the same snapshot at 1000 km support,
+changing the pressure stencil from 150/200/250 to 175/200/225 hPa gave
+total-map difference RMS ratios of 43.7% for increment and 15.5% for LES,
+relative to the narrower-stencil RMS over latitudes within 75° of the equator.
+This is a sensitivity comparison, not a vertical-convergence or error test.
+
+For scientific use, check input bandwidth, calculation bandwidth and vertical
+sampling separately at the scales and locations of interest. The default
+harmonic calculation degree is the grid maximum: 179 on 1° and 719 on 0.25°.
+Using the maximum does not establish accuracy, and changing `--lmax` changes
+both the input projection and retained filtered-moment bandwidth.
+
 ## Configure and run
 
 Save the following as `era5.toml` in the checkout root. It requests both
