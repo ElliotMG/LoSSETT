@@ -20,10 +20,10 @@ the full test suite. For benchmark commands, see the
   and [test_symbolic_spherical_analytic.py](../tests/test_symbolic_spherical_analytic.py).
   Their fields and limitations are in the
   [spherical analytic reference](spherical-analytic-transfer-tests.md).
-  Combined-flow full-map checks compare the harmonic and FFT increment total
-  and all LES components with independent finite SO(3) cubature; pairwise
-  checks remain at selected origins. Individual combined increment components
-  do not yet have independent analytic references.
+  Combined-flow full-map checks compare harmonic and FFT increment and LES
+  totals and components with independent finite SO(3) cubature; pairwise
+  checks remain at selected origins. The increment integrands are also
+  checked symbolically and recover the poloidal closed reference.
 - Other spherical manufactured flows, differential operators and radial-bin
   integration: [test_group_les_workflow.py](../tests/test_group_les_workflow.py),
   [test_spherical_differential_operators.py](../tests/test_spherical_differential_operators.py)

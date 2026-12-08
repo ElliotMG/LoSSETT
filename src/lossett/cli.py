@@ -783,6 +783,12 @@ def main(argv=None):
         raise FileExistsError(f"output already exists: {output}")
     if not output.parent.is_dir():
         raise ValueError(f"output directory does not exist: {output.parent}")
+    warnings.warn(
+        "vertical derivatives use a three-point stencil and may be sensitive to vertical resolution; "
+        "compare independently resolved levels or derivative schemes where possible. "
+        "Interpolation cannot recover unresolved vertical structure.",
+        UserWarning,
+    )
     with (xr.open_zarr(args.input) if str(args.input).endswith(".zarr") else xr.open_dataset(args.input)) as ds:
         result = _calculate(ds, args) if args.geometry == "spherical" else _calculate_cartesian(ds, args)
     write_transfer_dataset(result, output)

@@ -9,6 +9,7 @@ from lossett.calc.harmonic_les_filter import calculate_les
 from lossett.calc.spherical_fft_increment_filter import calculate_increment as fft_increment
 from lossett.calc.spherical_fft_les_filter import calculate_les as fft_les
 from lossett.calc.spherical_pairwise_filter import PairwiseMap
+from tests.spherical_combined_group_quadrature import combined_group_reference
 from tests.spherical_combined_reference import (
     combined_velocity_case, reference_les_components, reference_values, symbolic_combined_transfers,
 )
@@ -107,32 +108,58 @@ def test_combined_les_components_and_cross_terms_converge_to_exact_reference(pro
 
 
 @pytest.mark.parametrize("profile", ["constant", "linear", "exponential"])
+def test_combined_increment_component_cross_terms(profile):
+    latitude, longitude = np.array([np.pi/6]), np.array([np.pi/2])
+    combined, _ = combined_group_reference(profile, latitude, longitude)
+    poloidal_reference, _ = combined_group_reference(profile, latitude, longitude, toroidal=False)
+    toroidal_reference, _ = combined_group_reference(profile, latitude, longitude, poloidal=False)
+    expected = (combined - poloidal_reference - toroidal_reference)[0, 0]
+    assert np.max(np.abs(expected[1:])) > 1e-5
+    errors = []
+    for step in (0.04, 0.02):
+        args, poloidal, toroidal = combined_velocity_case(profile, 25, step)
+        options = dict(lmax=12, coordinate_type="height", fluid="anelastic", atmosphere="deep")
+        full = calculate_increment(*args, **options)[16, 12]
+        separate = sum(calculate_increment(*(*args[:6], *field, args[-1]), **options)[16, 12]
+                       for field in (poloidal, toroidal))
+        errors.append(np.abs(full - separate - expected))
+    assert np.all((errors[1] < 0.27*errors[0]) | (errors[1] < 1e-10))
+    assert np.max(errors[1]) < 3e-7
+
+
+@pytest.mark.parametrize("profile", ["constant", "linear", "exponential"])
 def test_combined_fft_and_pairwise_refine_toward_exact_total(profile, combined_reference):
     expected, _ = reference_values(profile, combined_reference)
     axis = (sp.sqrt(3)/2, 0, sp.Rational(1, 2))
     expected_components, _ = reference_les_components(profile, combined_reference, axis, (0, 1, 0))
+    expected_increment, _ = combined_group_reference(profile, np.array([np.pi/6]), np.array([np.pi/2]))
+    expected_increment = expected_increment[0, 0]
     errors = []
     component_errors = []
+    increment_component_errors = []
     for nlat in (25, 49):
         args, _, _ = combined_velocity_case(profile, nlat, 0.01)
         row, col = 2*(nlat-1)//3, (nlat-1)//2
         options = dict(coordinate_type="height", fluid="anelastic", atmosphere="deep",
                        quadrature_tolerance=0.1)
         pairwise = PairwiseMap(*args, **options)
+        fft_i = fft_increment(*args, **options)[0][row, col]
+        pair_i = pairwise.increment_at(row, col, decomposition=True)[0]
         fft_l = fft_les(*args, **options)[0][row, col]
         pair_l = pairwise.les_at(row, col, decomposition=True)[0]
         actual = np.array([
-            [fft_increment(*args, **options)[0][row, col, 0],
-             fft_l[0]],
-            [pairwise.increment_at(row, col, decomposition=True)[0][0],
-             pair_l[0]],
+            [fft_i[0], fft_l[0]],
+            [pair_i[0], pair_l[0]],
         ])
         errors.append(np.abs(actual - expected))
         component_errors.append(np.abs(np.stack((fft_l[1:], pair_l[1:])) - expected_components))
+        increment_component_errors.append(np.abs(np.stack((fft_i[1:], pair_i[1:])) - expected_increment[1:]))
     assert np.all(errors[1] < 0.65*errors[0])
     assert np.max(errors[1]) < 2e-5
     assert np.all(component_errors[1] < 0.5*component_errors[0])
     assert np.max(component_errors[1]) < 1e-6
+    assert np.all(increment_component_errors[1] < 0.5*increment_component_errors[0])
+    assert np.max(increment_component_errors[1]) < 2e-5
 
 
 def test_combined_reference_matches_a_second_nonaxisymmetric_origin():

@@ -371,6 +371,45 @@ def test_legacy_degree_two_surface_hessian_and_solid_rotation_gradient():
     assert all(sp.expand(value) == 0 for value in full_gradient - rotation)
 
 
+def test_legacy_fixed_shell_gradient_for_radial_harmonic_and_rotation():
+    x, y, z, radius = sp.symbols("x y z r", real=True, nonzero=True)
+    coefficient = sp.symbols("c", real=True)
+    ax, ay, az, wx, wy, wz = sp.symbols("ax ay az wx wy wz", real=True)
+    n = sp.Matrix([x, y, z])
+    projector = sp.eye(3) - n*n.T
+    rotation = sp.Matrix([[0, -wz, wy], [wz, 0, -wx], [-wy, wx, 0]])
+    velocity = sp.Matrix([ax, ay, az]) + rotation*n + coefficient*n
+    gradient = velocity.jacobian(n)*projector/radius
+    expected = (rotation + coefficient*sp.eye(3))*projector/radius
+    assert all(sp.expand(value) == 0 for value in gradient - expected)
+
+    radial = sp.legendre(8, z)
+    gradient = (radial*n).jacobian(n)*projector/radius
+    dz = projector*sp.Matrix([0, 0, 1])
+    expected = (radial*projector + n*sp.diff(radial, z)*dz.T)/radius
+    assert all(sp.expand(value) == 0 for value in gradient - expected)
+
+
+def test_anelastic_increment_component_integrands_sum_to_total():
+    radius, log_density = sp.symbols("r L", real=True, nonzero=True)
+    u, v, w, u0, v0, w0 = sp.symbols("u v w u0 v0 w0", real=True)
+    g = sp.Matrix(3, 3, sp.symbols("g0:9", real=True))
+    g[2, 2] = -log_density*w - g[0, 0] - g[1, 1]
+    delta = sp.Matrix([u - u0, v - v0, w - w0])
+    tangent = sp.Matrix([delta[0], delta[1], 0])
+    qh, dw = tangent.dot(tangent), delta[2]
+    div = g[0, 0] + g[1, 1] - 2*dw/radius
+    isotropic = -(div*qh/2 + (tangent.T*g*tangent)[0] - dw*qh/radius)/4
+    normal = -dw**2*(3*g[2, 2] + 2*dw/radius + log_density*w)/4
+    radial_gradient = (g*tangent)[2] + (tangent[0]*u + tangent[1]*v)/radius
+    horizontal_mixed = -(div*dw**2 + 2*dw*radial_gradient
+                         - 2*dw*(tangent[0]*u0 + tangent[1]*v0)/radius)/4
+    vertical_mixed = -(g[2, 2]*qh + 2*dw*(tangent[0]*g[0, 2] + tangent[1]*g[1, 2])
+                       + (2*dw/radius + log_density*w)*qh)/4
+    total = -(delta.T*g*delta)[0]/2
+    assert sp.simplify(2*isotropic + normal + horizontal_mixed + vertical_mixed - total) == 0
+
+
 def test_legacy_spherical_anelastic_budget_manufactured_field():
     x, y, z = sp.symbols("x y z", real=True)
     coordinates = sp.Matrix([x, y, z])

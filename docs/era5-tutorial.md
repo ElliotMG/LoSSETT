@@ -106,6 +106,10 @@ changing the pressure stencil from 150/200/250 to 175/200/225 hPa gave
 total-map difference RMS ratios of 43.7% for increment and 15.5% for LES,
 relative to the narrower-stencil RMS over latitudes within 75° of the equator.
 This is a sensitivity comparison, not a vertical-convergence or error test.
+The CLI warns that its three-point vertical derivatives may be sensitive to
+vertical resolution; even a horizontal-velocity-only calculation retains
+some vertical derivatives. Interpolating levels does not recover unresolved
+vertical structure, and the current filter has no finite vertical width.
 
 For scientific use, check input bandwidth, calculation bandwidth and vertical
 sampling separately at the scales and locations of interest. The default

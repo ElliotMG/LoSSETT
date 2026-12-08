@@ -41,6 +41,15 @@ The spectral sampling and bandwidth must
 be checked for convergence; choosing the maximum grid bandlimit is not an
 accuracy guarantee. All requested maps are currently held in memory.
 
+**Vertical-resolution warning:** All implemented backends use three-point
+vertical derivatives, which can be sensitive to the input's vertical
+resolution. The CLI warns when running a calculation, including horizontal-velocity
+mode. Compare independently resolved levels or derivative schemes when
+possible; interpolation cannot recover unresolved vertical structure.
+The current filters are horizontal; the vertical derivative terms do not
+constitute a finite-width vertical filter.
+See the [vertical sensitivity discussion](era5-advanced-tutorial.md#check-resolution-sensitivity).
+
 With `--horizontal-only horizontal-velocity`, all implemented backends set
 vertical velocity to zero **before** filtering and calculating transfer, and
 do not read an input vertical-velocity variable. This computes the transfer

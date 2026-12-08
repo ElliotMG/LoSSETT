@@ -225,18 +225,57 @@ specify the coefficients algebraically in the normalized filter responses;
 only the responses and the density-dependent radial amplitude need numerical
 quadrature for the test kernel and profiles.
 
+### Increment components of the combined flow
+
+The following finite-moment formulas also specify each increment component,
+including all toroidal--poloidal/radial cross terms. At an origin
+\(\boldsymbol n\), write \(P=I-\boldsymbol n\boldsymbol n^T\),
+\(\boldsymbol U=\boldsymbol T_Q+\boldsymbol P_Q\),
+\(\boldsymbol U_0=\boldsymbol T_I+\boldsymbol P_I\),
+\(w=\boldsymbol n\cdot\boldsymbol U\),
+\(w_0=\boldsymbol n\cdot\boldsymbol U_0\),
+\(d=w-w_0\), \(\boldsymbol h=P(\boldsymbol U-\boldsymbol U_0)\),
+\(q=\boldsymbol h\cdot\boldsymbol h\), and
+\(A=D_{\boldsymbol n}\boldsymbol U\,P/r+
+(\partial_r\boldsymbol U)\boldsymbol n^T\).
+Define \(w_r=\boldsymbol n^TA\boldsymbol n\),
+\(L=\rho'/\rho\),
+\(D=-Lw-w_r-2d/r\), and
+\(J=\boldsymbol n^TA\boldsymbol h+
+\boldsymbol h\cdot P\boldsymbol U/r\).
+The expression for \(D\) uses the anelastic continuity of the rotated
+field. The component integrands are
+\[
+\begin{aligned}
+I&=-\tfrac14(Dq/2+\boldsymbol h^TA\boldsymbol h-dq/r),\\
+N&=-\tfrac14d^2(3w_r+2d/r+Lw),\\
+M&=-\tfrac14\{Dd^2+2dJ-2d\,\boldsymbol h\cdot P\boldsymbol U_0/r
+ +w_rq+2d\,\boldsymbol h^TA\boldsymbol n+(2d/r+Lw)q\}.
+\end{aligned}
+\]
+The increment isotropic and deviatoric horizontal components are each
+\(\mathcal F_G(I)\); the vertical-normal and mixed components are
+\(\mathcal F_G(N)\) and \(\mathcal F_G(M)\).
+The finite quaternion-moment sum above evaluates each expression exactly in
+terms of the filter responses. Its component cross term is the full
+expression minus its values with \(T=0\) and \(P=0\).
+SymPy verifies the integrand identity
+\(2I+N+M=-\delta\boldsymbol U^TA\delta\boldsymbol U/2\) for a general
+anelastic local gradient. This is a symbolic identity check, not a fully
+expanded symbolic evaluation of every component cross term.
+
 [spherical_combined_reference.py](../tests/spherical_combined_reference.py)
 implements these exact quaternion moments in SymPy, independently of the
 filter backends. [test_spherical_combined_analytic.py](../tests/test_spherical_combined_analytic.py)
 checks the pure-flow limits, nonzero cross terms and full totals against
 harmonic calculations with vertical refinement for all three densities,
 including each LES component and its cross term at a selected point.
-FFT and pairwise totals and LES components also refine toward the reference
+FFT and pairwise totals and both diagnostics' components also refine toward the reference
 at a selected point for each density; a second non-axisymmetric point is
 checked with the harmonic backend.
 
 The independent [SO(3) cubature reference](../tests/spherical_combined_group_quadrature.py)
-evaluates the continuum increment total and all LES components globally.
+evaluates the continuum increment and LES totals and all their components globally.
 Its finite quaternion cubature exactly integrates the required polynomial
 moments in exact arithmetic; kernel responses and radial amplitudes still use
 numerical one-dimensional quadrature.
@@ -244,9 +283,10 @@ It agrees with the symbolic reference at two non-axisymmetric origins
 (the second for exponential density).
 [Global tests](../tests/test_spherical_combined_global.py) demonstrate
 harmonic vertical-stencil refinement and FFT angular-grid refinement at
-common nodes for all three densities.
-Pairwise validation remains pointwise, and individual combined-flow increment
-components do not yet have independent analytic references.
+common nodes for all three densities. The increment components also recover
+the separate poloidal closed expressions and their cross terms converge
+under harmonic refinement at a selected origin.
+Pairwise validation remains pointwise.
 
 ## What is checked
 

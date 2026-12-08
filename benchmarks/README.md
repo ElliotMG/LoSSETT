@@ -62,10 +62,9 @@ PYTHONPATH=src:. python -m pytest -q \
 The continuity-compatible poloidal/radial test covers total, vertical-normal
 and mixed transfers for constant, linear and exponential density profiles.
 The full combined toroidal/poloidal/radial reference includes cross terms;
-harmonic and FFT checks cover full maps of the increment total and all LES
-components, while pairwise checks sample individual locations.
-Independent combined increment-component and budget-term references remain
-outstanding.
+harmonic and FFT checks cover full maps of both totals and all components,
+while pairwise checks sample individual locations.
+Independent combined budget-term references remain outstanding.
 Symbolic checks also cover older radial, tensor-divergence and Cartesian
 manufactured references.
 The [analytic transfer reference](../docs/spherical-analytic-transfer-tests.md)

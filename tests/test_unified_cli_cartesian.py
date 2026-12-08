@@ -41,6 +41,16 @@ def _args(source, output):
     ]
 
 
+def test_cartesian_cli_warns_about_vertical_resolution(tmp_path):
+    source = tmp_path / "input.nc"
+    _input(source)
+    with pytest.warns(UserWarning) as recorded:
+        main(_args(source, tmp_path))
+    messages = [str(warning.message) for warning in recorded]
+    assert sum("vertical derivatives use a three-point stencil" in message for message in messages) == 1
+    assert any("interpolation cannot recover" in message.lower() for message in messages)
+
+
 @pytest.mark.parametrize("fluid", ["boussinesq", "anelastic"])
 @pytest.mark.parametrize("output_format", ["netcdf", "zarr"])
 def test_cartesian_cli_matches_direct_periodic_sums(tmp_path, fluid, output_format):

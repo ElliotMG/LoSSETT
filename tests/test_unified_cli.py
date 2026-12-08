@@ -67,6 +67,20 @@ def test_unified_cli_calculates_selected_level_and_records_provenance(tmp_path):
         main(_arguments(path, tmp_path))
 
 
+@pytest.mark.parametrize("horizontal_only", [False, True])
+def test_cli_warns_about_vertical_resolution_for_both_velocity_modes(tmp_path, horizontal_only):
+    source = tmp_path / "input.nc"
+    _input(source)
+    args = _arguments(source, tmp_path)
+    if horizontal_only:
+        args += ["--horizontal-only", "horizontal-velocity"]
+    with pytest.warns(UserWarning) as recorded:
+        main(args)
+    messages = [str(warning.message) for warning in recorded]
+    assert sum("vertical derivatives use a three-point stencil" in message for message in messages) == 1
+    assert any("interpolation cannot recover" in message.lower() for message in messages)
+
+
 def test_datetime_representative_scale_and_explicit_stencil(tmp_path):
     path = tmp_path / "input.nc"
     _input(path)

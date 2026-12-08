@@ -47,7 +47,7 @@ def _even_characters(w, degree):
     return np.array(values[::2])
 
 
-def combined_group_reference(profile, latitude, longitude):
+def combined_group_reference(profile, latitude, longitude, *, toroidal=True, poloidal=True):
     """Evaluate continuum transfers by polynomial-exact quaternion cubature.
 
     Cubic products of this degree-two field are polynomials of quaternion
@@ -65,8 +65,12 @@ def combined_group_reference(profile, latitude, longitude):
     da = horizontal_rate(HEIGHT)
     log_rate = density_and_log_rate(profile, HEIGHT)[1]
     db = 2*a/radius - (2/radius + log_rate)*b
+    if not poloidal:
+        a = b = da = db = 0.
     t = 0.7*np.sin(np.pi*HEIGHT/8)
     dt = 0.7*np.pi/8*np.cos(np.pi*HEIGHT/8)
+    if not toroidal:
+        t = dt = 0.
     h = compact_mollifier_responses(SCALE, 6)
     g = h**2
     axis, other = np.array([0., 0., 1.]), np.array([1., 0., 0.])
@@ -80,7 +84,8 @@ def combined_group_reference(profile, latitude, longitude):
     strain = (gradient + np.swapaxes(gradient, -1, -2)) / 2
     mean = np.zeros_like(velocity)
     second = np.zeros((len(normal), 3, 3))
-    increment = np.zeros(len(normal))
+    increment = np.zeros((len(normal), 5))
+    origin_w = _dot(velocity, normal)
     polar_nodes, polar_weights = np.polynomial.legendre.leggauss(7)
     azimuths = 2*np.pi*np.arange(13)/13
     orders = 2*np.arange(7) + 1
@@ -104,7 +109,28 @@ def combined_group_reference(profile, latitude, longitude):
                 mean += weight*h_weight*rotated
                 second += weight*h_weight*np.einsum("ni,nj->nij", rotated, rotated)
                 delta = rotated - velocity
-                increment -= weight*g_weight*_dot(delta, derivative(delta))/2
+                dw = _dot(delta, normal)
+                tangent = delta - dw[..., None]*normal
+                qh, qv = _dot(tangent, tangent), dw**2
+                wr = _dot(rotated, normal)
+                radial_derivative = derivative(normal)
+                wr_rate = _dot(radial_derivative, normal)
+                tangential_rate = radial_derivative - wr_rate[..., None]*normal
+                divergence = -log_rate*wr - wr_rate - 2*dw/radius
+                tangent_derivative = derivative(tangent)
+                isotropic = -0.25*(divergence*qh/2 + _dot(tangent, tangent_derivative) - dw*qh/radius)
+                radial_normal = -0.25*qv*(3*wr_rate + 2*dw/radius + log_rate*wr)
+                target_tangent = rotated - wr[..., None]*normal
+                radial_gradient = _dot(normal, tangent_derivative) + _dot(tangent, target_tangent)/radius
+                origin_tangent = velocity - origin_w[..., None]*normal
+                horizontal_mixed = -0.25*(divergence*qv + 2*dw*radial_gradient
+                                           - 2*dw*_dot(tangent, origin_tangent)/radius)
+                vertical_mixed = -0.25*(wr_rate*qh + 2*dw*_dot(tangent, tangential_rate)
+                                        + (2*dw/radius + log_rate*wr)*qh)
+                increment += weight*g_weight*np.stack((
+                    -_dot(delta, derivative(delta))/2, isotropic, isotropic,
+                    radial_normal, horizontal_mixed + vertical_mixed,
+                ), axis=-1)
     stress = second - np.einsum("ni,nj->nij", mean, mean)
     projection = np.eye(3) - np.einsum("ni,nj->nij", normal, normal)
     horizontal_stress = np.einsum("nij,njk,nkl->nil", projection, stress, projection)
@@ -118,4 +144,4 @@ def combined_group_reference(profile, latitude, longitude):
     total = -np.einsum("nij,nij->n", stress, strain)
     mixed = total - horizontal - vertical
     les = np.stack((total, isotropic, horizontal - isotropic, vertical, mixed), axis=-1)
-    return increment.reshape(shape), les.reshape(*shape, 5)
+    return increment.reshape(*shape, 5), les.reshape(*shape, 5)

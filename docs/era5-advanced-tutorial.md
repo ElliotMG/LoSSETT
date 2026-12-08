@@ -31,6 +31,9 @@ the regional output window used below is not sufficient for that analysis.
 Compare calculation bandwidth and independently sampled vertical levels
 separately; interpolating the existing three levels does not add vertical
 information. These studies can be expensive in memory and time.
+The CLI warns about this sensitivity when running a calculation: its three-point
+vertical derivatives remain necessary even in horizontal-velocity-only mode.
+The current filtering is horizontal, not a finite-width vertical filter.
 
 Do not treat interpolation onto a narrower stencil as a way to improve the
 physical vertical gradient. For the same three-point quadratic reconstruction,
