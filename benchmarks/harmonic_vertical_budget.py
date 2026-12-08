@@ -28,6 +28,8 @@ def main():
     parser.add_argument("--support-km", type=float, required=True)
     parser.add_argument("--lmax", type=int, required=True)
     parser.add_argument("--gravity", type=float, default=9.80665, help="reference gravity in m s-2")
+    parser.add_argument("--reference-density-scale", type=float, default=1.,
+                        help="multiply the entire reference density profile (default: 1)")
     args = parser.parse_args()
     if args.output.suffix != ".nc":
         parser.error("--output must have the .nc suffix")
@@ -35,6 +37,8 @@ def main():
         parser.error("--support-km must be finite and positive")
     if not np.isfinite(args.gravity) or args.gravity <= 0:
         parser.error("--gravity must be finite and positive")
+    if not np.isfinite(args.reference_density_scale) or args.reference_density_scale <= 0:
+        parser.error("--reference-density-scale must be finite and positive")
     if args.lmax < 1:
         parser.error("--lmax must be positive")
     summary_path = args.output.with_suffix(".json")
@@ -53,7 +57,7 @@ def main():
     latitude = np.deg2rad(field.latitude.values)
     longitude = np.deg2rad(field.longitude.values)
     pressure = PRESSURES * 100
-    density = np.asarray(field.reference_density.transpose("pressure"), dtype=float)
+    density = np.asarray(field.reference_density.transpose("pressure"), dtype=float) * args.reference_density_scale
     radius = float(field.attrs["reference_radius_m"])
     radii = hydrostatic_radius(pressure, density, args.gravity, radius)
     wind = [np.asarray(field[name].transpose("pressure", "latitude", "longitude"), dtype=float)
@@ -89,6 +93,7 @@ def main():
         "input": str(args.input.resolve()), "input_sha256": file_hash(args.input), "case": args.case,
         "time": str(field.time.values), "support_km": args.support_km, "lmax": args.lmax,
         "gravity_m_s-2": args.gravity, "pressure_hpa": PRESSURES[indices].tolist(),
+        "reference_density_scale": args.reference_density_scale,
         "reference_density": density[indices].tolist(), "reference_radii_m": radii[indices].tolist(),
         "git_revision": revision, "git_status": status,
         "source_sha256": {str(path.relative_to(ROOT)): file_hash(path) for path in paths},
@@ -98,7 +103,8 @@ def main():
     }
     data_vars = {name: (("latitude", "longitude"), result[name]) for name in MAPS}
     saved = xr.Dataset(data_vars, coords={"latitude": field.latitude, "longitude": field.longitude},
-                       attrs={"case": args.case, "support_km": args.support_km, "lmax": args.lmax})
+                       attrs={"case": args.case, "support_km": args.support_km, "lmax": args.lmax,
+                              "reference_density_scale": args.reference_density_scale})
     args.output.parent.mkdir(parents=True, exist_ok=True)
     saved.to_netcdf(args.output, mode="x")
     with summary_path.open("x") as stream:

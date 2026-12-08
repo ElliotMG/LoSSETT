@@ -140,6 +140,7 @@ def test_five_level_budget_driver_compares_observed_and_reconstructed_stencils(t
             assert result.attrs["case"] == current_case
         report = json.loads(output.with_suffix(".json").read_text())
         assert report["input_sha256"]
+        assert report["reference_density_scale"] == 1.
         assert report["pressure_hpa"] == (
             [150., 200., 250.] if current_case == "observed-wide" else [175., 200., 225.]
         )
@@ -156,6 +157,28 @@ def test_five_level_budget_driver_compares_observed_and_reconstructed_stencils(t
         np.testing.assert_allclose(reconstructed, expected)
         assert np.max(np.abs(reconstructed - narrow)) > 1e-4
     with pytest.raises(FileExistsError):
+        main()
+    current_case = "scaled-density"
+    output = tmp_path / "scaled-density.nc"
+    monkeypatch.setattr("sys.argv", [
+        "vertical-budget", "--input", str(source), "--output", str(output),
+        "--support-km", "1000", "--lmax", "4", "--case", "observed-narrow",
+        "--reference-density-scale", "0.9",
+    ])
+    main()
+    scaled = json.loads(output.with_suffix(".json").read_text())
+    baseline = json.loads((tmp_path / "observed-narrow.json").read_text())
+    assert scaled["reference_density_scale"] == 0.9
+    np.testing.assert_allclose(scaled["reference_density"], np.array([0.28, 0.32, 0.36])*0.9)
+    assert scaled["reference_radii_m"] != baseline["reference_radii_m"]
+    for changed, original in zip(observed_winds[current_case], observed_winds["observed-narrow"]):
+        np.testing.assert_array_equal(changed, original)
+    monkeypatch.setattr("sys.argv", [
+        "vertical-budget", "--input", str(source), "--output", str(tmp_path / "bad-scale.nc"),
+        "--support-km", "1000", "--lmax", "4", "--case", "observed-wide",
+        "--reference-density-scale", "0",
+    ])
+    with pytest.raises(SystemExit):
         main()
     ds.attrs["reference_pressure_hpa"] = 200.
     invalid = tmp_path / "invalid-reference.nc"

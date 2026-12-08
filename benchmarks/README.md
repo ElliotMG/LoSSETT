@@ -64,7 +64,8 @@ and mixed transfers for constant, linear and exponential density profiles.
 The full combined toroidal/poloidal/radial reference includes cross terms;
 harmonic and FFT checks cover full maps of both totals and all components,
 while pairwise checks sample individual locations.
-Independent combined budget-term references remain outstanding.
+Combined-flow budget terms and their cross terms are also checked against an
+independent continuum cubature reference.
 Symbolic checks also cover older radial, tensor-divergence and Cartesian
 manufactured references.
 The [analytic transfer reference](../docs/spherical-analytic-transfer-tests.md)
@@ -144,8 +145,18 @@ Each run saves the budget maps and a JSON report with RMS, mean and maximum
 statistics, work-consistency check, input checksum, Git state and source
 hashes. The reconstruction uses weights `[0.375, 0.75, -0.125]` and
 `[-0.125, 0.75, 0.375]` at 175 and 225 hPa, respectively.
+For a controlled reference-state sensitivity, repeat an observed-narrow
+run with `--reference-density-scale 0.9` or `1.1` and a fresh output name.
+This scales the entire input reference-density profile, keeps the 150 hPa
+radius anchor fixed, reconstructs the radii hydrostatically, and leaves
+the input winds unchanged. It changes the pressure-to-height derivative
+and geometry together, while a uniform factor leaves the log-density
+gradient unchanged. The factor and resulting density and radii are recorded.
+These deliberately prescribed profiles are not independent atmospheric
+observations and are not an uncertainty range.
 The [validation guide](../docs/validation-tests.md#conservation-local-budgets-and-spectral-identities)
-reports the original 1000 and 2000 km results and their limitations.
+reports the original 1000 and 2000 km results, reference-density sensitivity
+and their limitations.
 Those results used the prepared input
 `/work/scratch-pw5/dship/upscale/LoSSETT/spherical_geometry/era5_real_vertical_refinement_12486647/five_level_input.nc`
 with SHA-256 `b362447a6d67df4566daff4b3555698e358c875e154bfad54b2c951d7a864e13`;

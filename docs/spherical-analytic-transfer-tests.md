@@ -340,8 +340,37 @@ For constant, linear and exponential density, the full-map transfer,
 radial-divergence, endpoint, continuity-correction and residual errors
 decrease approximately quadratically as the height step is halved. The
 horizontal-divergence error is already at the angular-quadrature floor.
-The same vertical refinement is tested for the combined toroidal/poloidal/
-radial field, including its nonzero analytic transfer cross terms at one
-origin and its full-map budget residual. The individual combined-flow budget
-terms do not yet have independent analytic references, and none of these
-manufactured checks establishes convergence on real atmospheric levels.
+For the combined toroidal/poloidal/radial field, an independent
+[finite SO(3) cubature reference](../tests/spherical_combined_budget_reference.py)
+evaluates each continuum budget term globally. It differentiates the
+manufactured velocity and the following flux by the product rule before
+group integration, without using the harmonic budget implementation:
+\[
+\boldsymbol B=H(\boldsymbol u\boldsymbol u^T)\,H\boldsymbol u
+-\frac12|H\boldsymbol u|^2H\boldsymbol u
+-\frac12\left[G(e\boldsymbol u)+e\boldsymbol u\right]
++\frac14\boldsymbol u\,G(|\delta\boldsymbol u|^2),
+\qquad e=|\boldsymbol u|^2/2.
+\]
+With \(J_B=\nabla\boldsymbol B\), its horizontal and radial divergences are
+\[
+\operatorname{div}_h\boldsymbol B=
+\operatorname{tr}(J_B)-\boldsymbol n^TJ_B\boldsymbol n
+-2\boldsymbol B\cdot\boldsymbol n/r,\quad
+\operatorname{div}_{\rho,r}\boldsymbol B=
+\boldsymbol n^TJ_B\boldsymbol n+(2/r+\rho'/\rho)\boldsymbol B\cdot\boldsymbol n.
+\]
+The endpoint is evaluated independently from filtered continuum advective
+acceleration; the continuity correction vanishes analytically.
+The same polynomial-exact quaternion cubature and numerical
+one-dimensional response/amplitude quadrature described above are used.
+The reference recovers the separately derived poloidal terms for all three
+density profiles and satisfies the continuum identity at two origins.
+Full-map horizontal and radial divergence, endpoint, continuity correction
+and transfer comparisons converge under vertical refinement; horizontal
+divergence is already at an angular-quadrature floor. At one origin the
+individual nonzero cross terms in both divergences and the endpoint also
+converge under refinement.
+These are floating-point cubature references, not expanded symbolic
+combined-budget formulas, and they do not establish convergence on real
+atmospheric levels.

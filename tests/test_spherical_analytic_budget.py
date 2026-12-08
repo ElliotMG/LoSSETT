@@ -13,6 +13,8 @@ from tests.spherical_anelastic_reference import (
 from tests.spherical_combined_reference import (
     combined_velocity_case, reference_values, symbolic_combined_transfers,
 )
+from tests.spherical_combined_budget_reference import combined_budget_reference
+from tests.spherical_combined_group_quadrature import combined_group_reference
 
 
 @pytest.fixture(scope="module")
@@ -59,6 +61,52 @@ def test_poloidal_continuum_budget_identity_symbolically():
 
 
 @pytest.mark.parametrize("profile", ["constant", "linear", "exponential"])
+def test_combined_budget_reference_recovers_poloidal_terms(profile):
+    args, mu = velocity_case(profile, 25, 0.02)
+    expected = poloidal_budget_reference(profile, mu)
+    actual = combined_budget_reference(profile, args[0], args[1], toroidal=False)
+    for name in expected:
+        np.testing.assert_allclose(actual[name], expected[name], rtol=0, atol=1e-11)
+
+
+@pytest.mark.parametrize("profile", ["constant", "linear", "exponential"])
+def test_combined_continuum_budget_identity_at_two_origins(profile):
+    latitude = np.array([np.pi/6])
+    longitude = np.array([np.pi/2, np.pi/4])
+    reference = combined_budget_reference(profile, latitude, longitude)
+    increment, les = combined_group_reference(profile, latitude, longitude)
+    difference = increment[..., 0] - les[..., 0]
+    np.testing.assert_allclose(
+        difference, reference["horizontal_flux_divergence"] + reference["radial_flux_divergence"]
+        + reference["endpoint"], rtol=0, atol=1e-11,
+    )
+
+
+@pytest.mark.parametrize("profile", ["constant", "linear", "exponential"])
+def test_combined_budget_cross_terms_converge(profile):
+    latitude = np.array([np.pi/6])
+    longitude = np.array([np.pi/2])
+    full = combined_budget_reference(profile, latitude, longitude)
+    poloidal = combined_budget_reference(profile, latitude, longitude, toroidal=False)
+    toroidal = combined_budget_reference(profile, latitude, longitude, poloidal=False)
+    names = ("horizontal_flux_divergence", "radial_flux_divergence", "endpoint")
+    expected = np.array([(full[name] - poloidal[name] - toroidal[name])[0, 0] for name in names])
+    assert np.all(np.abs(expected) > 1e-6)
+    errors = []
+    for step in (0.08, 0.04, 0.02):
+        args, poloidal_field, toroidal_field = combined_velocity_case(profile, 25, step)
+        budgets = [_analytic_case_budget(profile, args)]
+        for field in (poloidal_field, toroidal_field):
+            budgets.append(_analytic_case_budget(profile, (*args[:6], *field, args[-1])))
+        actual = np.array([budgets[0][name][16, 12] - budgets[1][name][16, 12]
+                           - budgets[2][name][16, 12] for name in names])
+        errors.append(np.abs(actual - expected))
+    errors = np.array(errors)
+    assert np.all((errors[1:] < 0.27*errors[:-1]) | (errors[1:] < 1e-10))
+    assert np.max(errors[-1]) < 1e-6
+
+
+@pytest.mark.parametrize("profile", ["constant", "linear", "exponential"])
 def test_anelastic_budget_terms_converge_to_continuum_reference(profile):
     errors = []
     residuals = []
@@ -86,16 +134,22 @@ def test_anelastic_budget_terms_converge_to_continuum_reference(profile):
 def test_combined_anelastic_budget_converges_with_cross_terms(profile, combined_reference):
     expected, expected_cross = reference_values(profile, combined_reference)
     assert np.all(np.abs(expected_cross) > 1e-5)
+    args, _, _ = combined_velocity_case(profile, 25, 0.02)
+    reference = combined_budget_reference(profile, args[0], args[1])
+    assert all(np.max(np.abs(reference[name])) > 1e-6 for name in (
+        "horizontal_flux_divergence", "radial_flux_divergence", "endpoint",
+    ))
     errors = []
     residuals = []
     for step in (0.08, 0.04, 0.02):
         args, _, _ = combined_velocity_case(profile, 25, step)
         budget = _analytic_case_budget(profile, args)
         actual = np.array([budget[name][16, 12] for name in ("increment", "les")])
-        errors.append(np.abs(actual - expected))
+        errors.append(np.r_[np.abs(actual - expected),
+                            [np.max(np.abs(budget[name] - exact)) for name, exact in reference.items()]])
         residuals.append(np.max(np.abs(budget["residual"])))
     errors, residuals = np.array(errors), np.array(residuals)
-    assert np.all(errors[1:] < 0.27 * errors[:-1])
+    assert np.all((errors[1:] < 0.27 * errors[:-1]) | (errors[1:] < 1e-10))
     assert np.max(errors[-1]) < 1e-6
     assert np.all(residuals[1:] < 0.27 * residuals[:-1])
     assert residuals[-1] < 7e-7

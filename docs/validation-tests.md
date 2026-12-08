@@ -55,9 +55,10 @@ the full test suite. For benchmark commands, see the
   a symbolic identity check. It samples the continuous field at successively
   closer levels for constant, linear and exponential density and demonstrates
   second-order vertical convergence. For the combined toroidal/poloidal/radial
-  flow it also checks the analytic total transfers at one non-axisymmetric
-  point and global budget residual refinement; its separate budget terms do
-  not yet have independent combined-flow analytic references.
+  flow it checks transfer totals at one non-axisymmetric point, global budget
+  residual refinement and each budget term against independent continuum SO(3)
+  cubature. Individual divergence and endpoint cross terms are also checked at
+  one origin. The cubature is not a fully expanded symbolic budget formula.
 - Independently observed ERA5 levels were compared with a quadratic
   reconstruction in a separate
   [five-level shell-budget benchmark](../benchmarks/harmonic_vertical_budget.py).
@@ -82,6 +83,16 @@ the full test suite. For benchmark commands, see the
   physical nonlinear shell work agree, but this is not full-volume
   conservation. Input preparation and reproducibility details are in the
   [benchmark guide](../benchmarks/README.md#five-level-era5-budget-comparison).
+  A controlled reference-state sensitivity at 1000 km scaled the entire
+  standard-atmosphere density profile by 0.9 or 1.1, held the 150 hPa
+  radius anchor and winds fixed, and reconstructed radii hydrostatically.
+  Relative to the original observed-narrow case, global area-weighted
+  transfer-map difference RMS divided by the original transfer RMS was
+  about 6.51% for increment and 3.73% for LES for either factor.
+  The continuity-correction map difference was about 18.1% of its original
+  RMS. This perturbation changes pressure-to-height conversion and reference
+  geometry together, but not the logarithmic density gradient; it is a
+  prescribed sensitivity, not a measured density profile or error bound.
 - Cartesian C-grid reconstruction and local budgets:
   [test_monc_discretization_checks.py](../tests/test_monc_discretization_checks.py)
   and [test_monc_identity_pilot.py](../tests/test_monc_identity_pilot.py).

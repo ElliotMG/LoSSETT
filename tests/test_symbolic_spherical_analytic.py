@@ -390,6 +390,34 @@ def test_legacy_fixed_shell_gradient_for_radial_harmonic_and_rotation():
     assert all(sp.expand(value) == 0 for value in gradient - expected)
 
 
+def test_legacy_spectral_shell_work_equals_radial_energy_flux_divergence():
+    x, y, z, radius = sp.symbols("x y z r", real=True)
+    a, b, c = sp.symbols("a b c", real=True)
+    point = sp.Matrix([x, y, z])
+    velocity = sp.Matrix([x*x + a*x + c, -(2*x + a)*y + b, 0])
+    gradient = velocity.jacobian(point)
+    assert sp.trace(gradient) == 0
+    nonlinear = gradient*velocity
+    nx, ny, nz = sp.symbols("nx ny nz", real=True)
+    normal = sp.Matrix([nx, ny, nz])
+
+    def average(expression):
+        polynomial = sp.Poly(sp.expand(expression.subs(dict(zip(point, radius*normal)))), nx, ny, nz)
+        total = 0
+        for powers, coefficient in polynomial.terms():
+            if any(power % 2 for power in powers):
+                continue
+            half = [power//2 for power in powers]
+            total += coefficient*sp.prod(sp.rf(sp.Rational(1, 2), power) for power in half) \
+                / sp.rf(sp.Rational(3, 2), sum(half))
+        return sp.expand(total)
+
+    flux = average((velocity.dot(velocity)/2)*velocity.dot(normal))
+    work = average(velocity.dot(nonlinear))
+    assert flux != 0
+    assert sp.expand(work - sp.diff(flux, radius) - 2*flux/radius) == 0
+
+
 def test_anelastic_increment_component_integrands_sum_to_total():
     radius, log_density = sp.symbols("r L", real=True, nonzero=True)
     u, v, w, u0, v0, w0 = sp.symbols("u v w u0 v0 w0", real=True)
