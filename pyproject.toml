@@ -29,6 +29,7 @@ packages = [
 benchmark = ["ducc0"]
 harmonic = ["ducc0"]
 acceleration = ["numba"]
+test = ["pytest", "scipy", "sympy>=1.13,<2", "ducc0", "numba"]
 
 [project.urls]
 repository = "https://github.com/ElliotMG/LoSSETT"

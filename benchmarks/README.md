@@ -7,8 +7,10 @@ that supports NetCDF writes; large runs should use a batch allocation.
 ## Local and spectral validation checks
 
 These are complementary, focused groups of existing tests, not replacements
-for the full test suite or real-field convergence studies. Run from the
-repository root with `pytest`, `scipy` and the `harmonic` extra installed.
+for the full test suite or real-field convergence studies. Install the test
+dependencies with `pip install -e '.[test]'` and run from the repository root.
+The test extra includes SymPy for independent symbolic checks of analytic
+references; it is not required for normal LoSSETT use.
 
 Local physical-space checks exercise Cartesian filtering and transfer
 components, manufactured spherical transfers, and an independent
@@ -37,6 +39,24 @@ harmonic calculations, and the spectral tests include local diagnostics.
 They do not establish convergence for arbitrary fields, grids or boundaries.
 The benchmark drivers below complement these small regression tests with
 explicit resolution, performance and real-field experiments.
+
+The spherical analytic-transfer checks separately cover degree-one poloidal
+and degree-two toroidal flows. They compare LES and increment transfers with
+independently derived expressions, and check harmonic degree and FFT/pairwise
+grid refinement. The symbolic checks verify the projection and moment
+algebra and the proposed continuity-compatible vertical construction:
+
+```bash
+PYTHONPATH=src:. python -m pytest -q \
+  tests/test_spherical_analytic_transfer.py \
+  tests/test_symbolic_spherical_analytic.py \
+  tests/test_symbolic_cartesian_analytic.py
+```
+
+The FFT and pairwise refinement checks sample individual locations, and the
+vertical construction does not yet have a complete analytic transfer test.
+The Cartesian symbolic check covers the existing affine manufactured fields;
+other analytic references still need to be inventoried for symbolic checks.
 
 ## Coverage and remaining work
 
