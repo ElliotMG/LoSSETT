@@ -3,26 +3,7 @@
 import numpy as np
 
 from lossett.calc.cartesian_filter import filter_horizontal, increment_moments, matched_kernel
-
-
-def _field(n=24):
-    x, y = np.meshgrid(2 * np.pi * np.arange(n) / n, 2 * np.pi * np.arange(n) / n, indexing="ij")
-    psi_modes = ((1., 1, 0, 0.), (0.7, 0, 2, 0.3), (0.8, 1, 1, 0.2), (0.6, 2, 1, 0.9),
-                 (0.5, 2, -1, 0.3), (0.4, 3, 2, 0.7))
-    u = np.zeros((n, n, 3))
-    for amplitude, kx, ky, phase in psi_modes:
-        derivative = amplitude * np.cos(kx*x + ky*y + phase)
-        u[..., 0] += ky * derivative
-        u[..., 1] -= kx * derivative
-    u[..., 2] = 0.6*np.sin(x - y + 0.4) + 0.4*np.cos(2*x + y) + 0.3
-    u[..., 0] += 0.2
-    wave = np.fft.fftfreq(n, d=1 / n)
-    kx, ky = np.meshgrid(wave, wave, indexing="ij")
-    uhat = np.fft.fft2(u, axes=(0, 1))
-    gradient = np.zeros((n, n, 3, 3))
-    gradient[..., 0] = np.fft.ifft2(1j * kx[..., None] * uhat, axes=(0, 1)).real
-    gradient[..., 1] = np.fft.ifft2(1j * ky[..., None] * uhat, axes=(0, 1)).real
-    return u, gradient, kx**2 + ky**2
+from tests.cartesian_spectral_reference import periodic_spectral_field
 
 
 def _kernel(k_squared, kappa):
@@ -38,7 +19,7 @@ def _local_energies(u, kernel):
 
 
 def test_local_filtering_spectra_and_their_global_weighted_sums():
-    u, _, k_squared = _field()
+    u, _, k_squared = periodic_spectral_field()
     kappa, step = 1.7, 1e-5
     kernel = _kernel(k_squared, kappa)
     dm = np.exp(-k_squared / (2*kappa**2)) * k_squared / kappa**3
@@ -77,7 +58,7 @@ def test_local_filtering_spectra_and_their_global_weighted_sums():
 
 
 def test_increment_and_les_fluxes_match_spectral_transfer_and_sharp_flux_weights():
-    u, gradient, k_squared = _field()
+    u, gradient, k_squared = periodic_spectral_field()
     np.testing.assert_allclose(gradient[..., 0, 0] + gradient[..., 1, 1], 0, atol=1e-13)
     nonlinear = np.einsum("...ij,...j->...i", gradient, u)
     norm = np.prod(u.shape[:2])
@@ -118,7 +99,7 @@ def test_increment_and_les_fluxes_match_spectral_transfer_and_sharp_flux_weights
 
 
 def test_les_spectral_work_retains_divergence_correction():
-    u, gradient, k_squared = _field()
+    u, gradient, k_squared = periodic_spectral_field()
     x = 2*np.pi*np.arange(u.shape[0])/u.shape[0]
     u[..., 0] += 0.3*np.sin(x)[:, None]
     gradient[..., 0, 0] += 0.3*np.cos(x)[:, None]

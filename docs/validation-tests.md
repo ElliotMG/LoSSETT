@@ -36,6 +36,9 @@ the full test suite. For benchmark commands, see the
   [test_filter_spectral_correspondence.py](../tests/test_filter_spectral_correspondence.py),
   [test_spherical_spectral_flux.py](../tests/test_spherical_spectral_flux.py)
   and [test_spherical_filter_spectra.py](../tests/test_spherical_filter_spectra.py).
+  The periodic Cartesian spectrum test's velocity, gradient and global mean
+  energy are independently checked in
+  [test_symbolic_cartesian_analytic.py](../tests/test_symbolic_cartesian_analytic.py).
   The spherical local-spectrum test's manufactured degree-zero, one and two
   energies and their mutual orthogonality are independently checked with
   exact symbolic sphere integrals in
@@ -173,6 +176,7 @@ Input preparation and real-field benchmarks are covered by
 [test_benchmark_regridding.py](../tests/test_benchmark_regridding.py),
 [test_convert_dyamond_benchmark.py](../tests/test_convert_dyamond_benchmark.py),
 [test_real_benchmark.py](../tests/test_real_benchmark.py),
+[test_flowsieve_horizontal_benchmark.py](../tests/test_flowsieve_horizontal_benchmark.py),
 [test_regional_n1280_month.py](../tests/test_regional_n1280_month.py),
 [test_regional_pairwise_map.py](../tests/test_regional_pairwise_map.py) and
 [test_plot_transfer_comparison.py](../tests/test_plot_transfer_comparison.py).
