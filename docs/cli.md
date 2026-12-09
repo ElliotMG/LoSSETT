@@ -4,8 +4,8 @@ The unified interface is under development. The implemented paths are
 the global spherical-harmonic, spherical longitude-FFT, spherical pairwise and
 periodic Cartesian FFT backends, with geometric vertical velocity,
 endpoint increments, a standard mollifier H and matched G = H * H by default.
-The kernel must be selected explicitly. The spherical harmonic backend also
-supports full-sphere Gaussian and heat kernels. All four backends support the
+The kernel must be selected explicitly. The spherical harmonic and Cartesian
+FFT backends also support full-domain Gaussian and heat kernels. All four backends support the
 same kernel for G and H. The interface accepts planned choices for other backends, boundaries,
 surface-intersection handling, horizontal-derivative-only diagnostics, pressure velocity,
 potential-temperature levels and midpoint increments, but rejects them with
@@ -89,22 +89,27 @@ surfaces; vertical derivatives use the hydrostatic reference relation
 discrete convolution G = H * H by default. With `--kernel-relationship same`,
 the same sampled kernel is used for G and H; their nominal support radii are
 equal. Matched and same-kernel transfers are different diagnostics and their
-increment and LES values should not be assumed equal. G's nominal support must be smaller than half
-each periodic domain length. Derivatives are horizontal FFT derivatives with
+increment and LES values should not be assumed equal. For mollifiers, G's nominal support must be smaller than half
+each periodic domain length. Gaussian and heat instead use a periodized,
+sampled Gaussian with full-domain support; in Cartesian geometry their 1/e
+radius and diffusion length describe the same profile. Matched G is the exact
+discrete convolution of this sampled H, not generally the continuously sampled
+heat kernel at doubled time. Derivatives are horizontal FFT derivatives with
 zero Nyquist derivative and three-point vertical derivatives of velocity and
 log density; nonlinear products are not dealiased. Validate grid, kernel and
 vertical convergence for the application. Cartesian outputs use `x` and `y`
 dimensions and record the original coordinate names in metadata. `--lmax` and
 `--threads` other than 1 are not supported on this path.
 
-For spherical harmonics, `--kernel gaussian` and `--kernel heat` use the full
-sphere. Supply `--representative-lengths`, not `--support-radii`: after
+For spherical harmonics and Cartesian FFT, `--kernel gaussian` and
+`--kernel heat` use the full sphere or periodic domain, respectively. Supply
+`--representative-lengths`, not `--support-radii`: after
 dividing by `--representative-factor`, the result is H's Gaussian 1/e radius
 or heat diffusion length, respectively. These kernels require H as the scale
 reference; `--scale-reference g` is rejected. Matched G is the convolution
 H * H, not an independently truncated kernel. The output records H's effective
-radius and the full-sphere support radius for both kernels at each level.
-Gaussian and heat are not yet available through the other CLI backends.
+radius and the full-domain support radius for both kernels. Spherical FFT and
+pairwise support for Gaussian and heat is not yet available through the CLI.
 
 ## TOML configuration
 
@@ -195,7 +200,7 @@ not the older harmonic-specific CLI.
 | `--transfer-type` | Required | `increment`, `les`, or `both`. |
 | `--compute-decomposition`, `--no-compute-decomposition` | Off | Include or omit the four components along with the total. |
 | `--output-dtype` | `float32` | Transfer storage type, `float32` or `float64`; computation remains float64. |
-| `--kernel` | Required | `mollifier` on all backends; `heat` and `gaussian` on spherical harmonics only. |
+| `--kernel` | Required | `mollifier` on all backends; `heat` and `gaussian` on spherical harmonics and Cartesian FFT. |
 | `--kernel-relationship` | `matched` | `matched` means G = H * H; `same` means G = H. |
 | `--increment-position` | `endpoint` | `endpoint` or planned `midpoint`. |
 | `--support-radii` | Required unless representative lengths supplied | One or more distinct nominal mollifier support radii in metres. |
@@ -222,8 +227,9 @@ length are different quantities; the default factor of one is an explicit
 convention, not an assertion that the G radial-integrand peak is at half its
 support. Output includes both supports, the representative length, the factor
 and the selected reference kernel. For Gaussian and heat, `h_effective_radius`
-is the Gaussian 1/e radius or heat diffusion length, and both support variables
-are the antipodal distance, π times the metric radius at each level.
+is the Gaussian 1/e radius or heat diffusion length. Both support variables
+describe the full domain: the antipodal distance, π times the metric radius at
+each level on the sphere, or half the domain diagonal on the Cartesian torus.
 
 The output preserves the input `history` attribute and separately records the
 prefilter and collocation descriptions. Missing descriptions are marked

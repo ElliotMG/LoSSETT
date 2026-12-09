@@ -3,6 +3,15 @@
 import numpy as np
 
 
+def _validate_periodic_grid(shape, spacing):
+    if len(shape) != 2 or any(not isinstance(n, (int, np.integer)) or n < 3 for n in shape):
+        raise ValueError("shape must contain two integer grid sizes of at least three")
+    spacing = np.asarray(spacing, dtype=float)
+    if spacing.shape != (2,) or not np.all(np.isfinite(spacing)) or np.any(spacing <= 0):
+        raise ValueError("spacing must contain two positive finite values")
+    return spacing
+
+
 def mollifier_kernel(shape, spacing, support_radius):
     """Return a normalized, even compact mollifier on a periodic horizontal grid.
 
@@ -10,11 +19,7 @@ def mollifier_kernel(shape, spacing, support_radius):
     ``spacing`` and ``support_radius`` must use the same length units. The
     support must fit inside half of each periodic domain.
     """
-    if len(shape) != 2 or any(not isinstance(n, (int, np.integer)) or n < 3 for n in shape):
-        raise ValueError("shape must contain two integer grid sizes of at least three")
-    spacing = np.asarray(spacing, dtype=float)
-    if spacing.shape != (2,) or not np.all(np.isfinite(spacing)) or np.any(spacing <= 0):
-        raise ValueError("spacing must contain two positive finite values")
+    spacing = _validate_periodic_grid(shape, spacing)
     if not np.isfinite(support_radius) or support_radius <= 0:
         raise ValueError("support_radius must be positive and finite")
     if support_radius >= min(np.asarray(shape) * spacing) / 2:
@@ -26,6 +31,66 @@ def mollifier_kernel(shape, spacing, support_radius):
     kernel = np.zeros(shape)
     kernel[inside] = np.exp(-1 / (1 - radius_squared[inside]))
     return kernel / kernel.sum()
+
+
+def _periodic_gaussian_axis(size, spacing, radius):
+    length = size * spacing
+    ratio = radius / length
+    if ratio >= 9:
+        return np.ones(size)
+    positions = np.fft.fftfreq(size) * size * spacing
+    if ratio <= 0.5:
+        images = int(np.ceil(28 * ratio + 0.5))
+        return sum(np.exp(-((positions + image * length) / radius)**2)
+                   for image in range(-images, images + 1))
+    modes = int(np.ceil(28 / (np.pi * ratio)))
+    phase = 2 * np.pi * np.arange(size) / size
+    result = np.ones(size)
+    for mode in range(1, modes + 1):
+        result += 2 * np.exp(-(np.pi * ratio * mode)**2) * np.cos(mode * phase)
+    return result
+
+
+def noncompact_kernel(shape, spacing, effective_radius, *, kernel, cutoff_multiplier=None):
+    """Sample a periodized Gaussian or heat kernel with unit discrete mass.
+
+    The Gaussian 1/e radius and the heat diffusion length both equal
+    ``effective_radius``. On a Cartesian plane their profiles are identical.
+    A cutoff clips the original-plane profile before periodic image summation.
+    """
+    spacing = _validate_periodic_grid(shape, spacing)
+    if kernel not in ("gaussian", "heat"):
+        raise ValueError("kernel must be 'gaussian' or 'heat'")
+    if not np.isfinite(effective_radius) or effective_radius <= 0:
+        raise ValueError("effective_radius must be positive and finite")
+    if cutoff_multiplier is not None and (
+        not np.isfinite(cutoff_multiplier) or cutoff_multiplier <= 0
+    ):
+        raise ValueError("cutoff multiplier must be positive and finite")
+    lengths = np.asarray(shape, dtype=float) * spacing
+    if not np.isfinite(lengths).all():
+        raise ValueError("periodic domain lengths must be finite")
+    if cutoff_multiplier is None:
+        axes = [_periodic_gaussian_axis(n, step, effective_radius) for n, step in zip(shape, spacing)]
+        weights = axes[0][:, None] * axes[1][None, :]
+    else:
+        # Beyond 28 effective radii, exp(-r**2) underflows in float64.
+        extent = min(cutoff_multiplier, 28.) * effective_radius
+        if not np.isfinite(extent):
+            raise ValueError("cutoff radius must be finite")
+        offsets = [np.fft.fftfreq(n) * n * step for n, step in zip(shape, spacing)]
+        images = [int(np.ceil(extent / length + 0.5)) for length in lengths]
+        weights = np.zeros(shape)
+        for i in range(-images[0], images[0] + 1):
+            for j in range(-images[1], images[1] + 1):
+                distance = np.hypot((offsets[0][:, None] + i * lengths[0]) / effective_radius,
+                                    (offsets[1][None, :] + j * lengths[1]) / effective_radius)
+                inside = distance <= cutoff_multiplier
+                weights[inside] += np.exp(-distance[inside]**2)
+    mass = weights.sum()
+    if not np.isfinite(mass) or mass <= 0:
+        raise ArithmeticError("periodic kernel normalization could not be resolved")
+    return weights / mass
 
 
 def _validated_kernel(kernel):

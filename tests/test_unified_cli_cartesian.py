@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from lossett.calc.cartesian_filter import increment_moments, matched_kernel, mollifier_kernel
+from lossett.calc.cartesian_filter import increment_moments, matched_kernel, mollifier_kernel, noncompact_kernel
 from lossett.cli import main
 
 
@@ -91,6 +91,38 @@ def test_cartesian_cli_matches_direct_periodic_sums(tmp_path, fluid, output_form
             np.testing.assert_allclose(actual[0], expected_inc, rtol=0, atol=2e-15)
             np.testing.assert_allclose(actual[1, 0], -np.sum(stress * grad_mean), rtol=0, atol=2e-15)
             np.testing.assert_allclose(actual[:, 0], actual[:, 1:].sum(axis=-1), atol=2e-15)
+
+
+@pytest.mark.parametrize("kernel", ["gaussian", "heat"])
+@pytest.mark.parametrize("relationship", ["same", "matched"])
+def test_cartesian_noncompact_cli_matches_periodic_sums(tmp_path, kernel, relationship):
+    source = tmp_path / "input.nc"
+    velocity, gradient = _input(source)
+    args = _args(source, tmp_path)
+    args[args.index("--kernel") + 1] = kernel
+    args[args.index("--support-radii")] = "--representative-lengths"
+    args[args.index("--representative-lengths") + 1] = "6"
+    args += ["--representative-factor", "2", "--kernel-relationship", relationship]
+    with pytest.warns(UserWarning):
+        main(args)
+    h_kernel = noncompact_kernel((16, 18), (1., 1.), 3., kernel=kernel)
+    g_kernel = matched_kernel(h_kernel) if relationship == "matched" else h_kernel
+    origin = (3, 5)
+    inc = increment_moments(velocity, gradient, origin, g_kernel, density_log_gradient=0.)
+    shifted_u = np.roll(velocity, (-origin[0], -origin[1]), axis=(0, 1))
+    shifted_grad = np.roll(gradient, (-origin[0], -origin[1]), axis=(0, 1))
+    mean = np.einsum("xy,xyi->i", h_kernel, shifted_u)
+    stress = np.einsum("xy,xyi,xyj->ij", h_kernel, shifted_u, shifted_u) - np.outer(mean, mean)
+    grad_mean = np.einsum("xy,xyij->ij", h_kernel, shifted_grad)
+    with xr.open_dataset(tmp_path / "transfer.nc") as out:
+        assert out.attrs["kernel"] == kernel
+        assert out.attrs["scale_reference"] == "h"
+        np.testing.assert_array_equal(out.h_effective_radius, [3.])
+        np.testing.assert_array_equal(out.representative_length, [6.])
+        np.testing.assert_allclose(out.h_support_radius, [np.hypot(8., 9.)])
+        np.testing.assert_allclose(out.g_support_radius, [np.hypot(8., 9.)])
+        actual = out.transfer.sel(x=origin[0], y=origin[1]).values[0, 0, 0, :, 0]
+        np.testing.assert_allclose(actual, [inc["transfer"], -np.sum(stress * grad_mean)], atol=2e-15)
 
 
 @pytest.mark.parametrize("options, message", [

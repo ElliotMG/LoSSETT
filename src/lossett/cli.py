@@ -188,8 +188,8 @@ def _check_supported(args):
             raise ValueError("Gaussian and heat kernels require representative lengths, not support radii")
         if args.scale_reference not in (None, "h"):
             raise ValueError("Gaussian and heat representative lengths must describe H")
-        if args.geometry != "spherical" or args.backend not in ("auto", "harmonic"):
-            raise NotImplementedError("Gaussian and heat kernels currently require the spherical harmonic backend")
+        if args.geometry == "spherical" and args.backend not in ("auto", "harmonic"):
+            raise NotImplementedError("spherical Gaussian and heat kernels currently require the harmonic backend")
     if args.base_radius <= 0 or not np.isfinite(args.base_radius):
         raise ValueError("base radius must be positive and finite")
     if args.gravity <= 0 or not np.isfinite(args.gravity):
@@ -649,7 +649,7 @@ def _calculate(ds, args):
 def _calculate_cartesian(ds, args):
     from lossett.calc.cartesian_filter import (
         filter_horizontal, increment_transfer_decomposition, les_transfer_decomposition,
-        matched_kernel, mollifier_kernel,
+        matched_kernel, mollifier_kernel, noncompact_kernel,
     )
 
     xname, yname = args.x_coordinate or "x", args.y_coordinate or "y"
@@ -675,7 +675,9 @@ def _calculate_cartesian(ds, args):
     stencils = _stencils(levels, args)
     raw_scales = np.asarray(args.support_radii or args.representative_lengths, dtype=float)
     supports = raw_scales if args.support_radii is not None else raw_scales / args.representative_factor
-    scale_reference = args.scale_reference or ("h" if args.transfer_type == "les" else "g")
+    scale_reference = args.scale_reference or (
+        "h" if args.kernel != "mollifier" or args.transfer_type == "les" else "g"
+    )
     formulations = ("increment", "les") if args.transfer_type == "both" else (args.transfer_type,)
     components = ("total", "horizontal_isotropic", "horizontal_deviatoric", "vertical_normal", "mixed")
     shape = (len(time_indices), len(stencils), len(supports), len(formulations),
@@ -685,13 +687,19 @@ def _calculate_cartesian(ds, args):
     for support in supports:
         matched = args.kernel_relationship == "matched"
         h_radius = support / 2 if matched and scale_reference == "g" else support
-        g_radius = 2 * h_radius if matched else h_radius
-        if g_radius >= min(len(x) * spacing[0], len(y) * spacing[1]) / 2:
-            raise ValueError("G support must be smaller than half each periodic domain length")
-        if 2 * g_radius / max(spacing) < 10:
-            warnings.warn("G support diameter is below 10 grid spacings; convergence is not guaranteed",
-                          UserWarning, stacklevel=2)
-        h_kernel = mollifier_kernel((len(x), len(y)), spacing, h_radius)
+        if args.kernel == "mollifier":
+            g_radius = 2 * h_radius if matched else h_radius
+            if g_radius >= min(len(x) * spacing[0], len(y) * spacing[1]) / 2:
+                raise ValueError("G support must be smaller than half each periodic domain length")
+            if 2 * g_radius / max(spacing) < 10:
+                warnings.warn("G support diameter is below 10 grid spacings; convergence is not guaranteed",
+                              UserWarning, stacklevel=2)
+            h_kernel = mollifier_kernel((len(x), len(y)), spacing, h_radius)
+        else:
+            if 2 * h_radius / max(spacing) < 10:
+                warnings.warn("H effective diameter is below 10 grid spacings; convergence is not guaranteed",
+                              UserWarning, stacklevel=2)
+            h_kernel = noncompact_kernel((len(x), len(y)), spacing, h_radius, kernel=args.kernel)
         kernels.append((h_kernel, matched_kernel(h_kernel) if matched else h_kernel))
     waves = []
     for n, step in zip((len(x), len(y)), spacing):
@@ -744,13 +752,24 @@ def _calculate_cartesian(ds, args):
         resolved_stencil_coordinates=[[float(coord[i]) for i in stencil] for stencil in stencils],
         resolved_stencil_coordinate_unit="m" if args.vertical_coordinate_type == "z" else "Pa",
     )
+    if args.kernel == "mollifier":
+        scale_variables = {
+            "g_support_radius": ("scale", supports * (
+                2 if args.kernel_relationship == "matched" and scale_reference == "h" else 1)),
+            "h_support_radius": ("scale", supports * (
+                0.5 if args.kernel_relationship == "matched" and scale_reference == "g" else 1)),
+        }
+    else:
+        full_support = np.full_like(supports, np.hypot(len(x) * spacing[0] / 2, len(y) * spacing[1] / 2))
+        scale_variables = {
+            "g_support_radius": ("scale", full_support),
+            "h_support_radius": ("scale", full_support),
+            "h_effective_radius": ("scale", supports),
+        }
     out = xr.Dataset(
         {"transfer": (("time", "level", "scale", "formulation", "component", "x", "y"), cast),
          "stencil_coordinate": (("level", "stencil"), np.array([coord[s] for s in stencils])),
-         "g_support_radius": ("scale", supports * (
-             2 if args.kernel_relationship == "matched" and scale_reference == "h" else 1)),
-         "h_support_radius": ("scale", supports * (
-             0.5 if args.kernel_relationship == "matched" and scale_reference == "g" else 1)),
+         **scale_variables,
          "representative_length": ("scale", supports * args.representative_factor)},
         coords={"time": ds[args.time_coordinate].values[time_indices], "level": coord[[s[1] for s in stencils]],
                 "scale": supports, "stencil": [0, 1, 2], "formulation": list(formulations),
@@ -763,7 +782,9 @@ def _calculate_cartesian(ds, args):
                "gravity_m_s-2": args.gravity, "kernel": args.kernel, "kernel_relationship": args.kernel_relationship,
                "increment_position": args.increment_position, "scale_reference": scale_reference,
                "scale_input_type": "support_radius" if args.support_radii is not None else "representative_length",
-               "representative_length_definition": "input-reference support radius times representative_factor",
+               "representative_length_definition": (
+                   "input-reference support radius times representative_factor" if args.kernel == "mollifier"
+                   else "H effective radius times representative_factor"),
                "representative_factor": args.representative_factor,
                "normalization": "unit discrete mass", "horizontal_derivatives": "periodic FFT; Nyquist derivative zero",
                "vertical_derivatives": "three-point velocity and log-density stencil; pressure uses dp/dz=-rho*g",
@@ -795,6 +816,13 @@ def _calculate_cartesian(ds, args):
     out.stencil_coordinate.attrs["units"] = out.level.attrs["units"]
     for name in ("scale", "g_support_radius", "h_support_radius", "representative_length", "x", "y"):
         out[name].attrs["units"] = "m"
+    if args.kernel != "mollifier":
+        out.h_effective_radius.attrs.update(
+            units="m", description=("Gaussian 1/e radius" if args.kernel == "gaussian"
+                                    else "heat diffusion length, sqrt(4t)"),
+        )
+        for name in ("h_support_radius", "g_support_radius"):
+            out[name].attrs["description"] = "Full periodic domain: half the domain diagonal."
     if args.subdomain is not None:
         xmin, xmax, ymin, ymax = args.subdomain
         if not (xmin <= xmax and ymin <= ymax):

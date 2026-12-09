@@ -3,8 +3,43 @@ import pytest
 
 from lossett.calc.cartesian_filter import (
     filter_horizontal, increment_moments, increment_transfer_decomposition, les_transfer_decomposition,
-    matched_kernel, mollifier_kernel, velocity_increments,
+    matched_kernel, mollifier_kernel, noncompact_kernel, velocity_increments,
 )
+
+
+@pytest.mark.parametrize("kernel", ["gaussian", "heat"])
+@pytest.mark.parametrize("cutoff", [None, 0.5, 1.5])
+def test_noncompact_cartesian_kernels_match_periodic_image_sums(kernel, cutoff):
+    shape, spacing, radius = (7, 9), (0.7, 1.1), 4.
+    x = np.fft.fftfreq(shape[0]) * shape[0] * spacing[0]
+    y = np.fft.fftfreq(shape[1]) * shape[1] * spacing[1]
+    expected = np.zeros(shape)
+    for i in range(-8, 9):
+        for j in range(-8, 9):
+            distance = np.hypot(x[:, None] + i * shape[0] * spacing[0],
+                                y[None, :] + j * shape[1] * spacing[1]) / radius
+            expected += np.where((distance <= cutoff) if cutoff is not None else True,
+                                 np.exp(-distance**2), 0.)
+    expected /= expected.sum()
+    actual = noncompact_kernel(shape, spacing, radius, kernel=kernel, cutoff_multiplier=cutoff)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=3e-16)
+    field = np.arange(np.prod(shape), dtype=float).reshape(shape)
+    np.testing.assert_allclose(filter_horizontal(field, matched_kernel(actual)),
+                               filter_horizontal(filter_horizontal(field, actual), actual), atol=3e-14)
+
+
+@pytest.mark.parametrize("cutoff", [0., -1., np.nan, np.inf])
+def test_noncompact_cartesian_kernel_rejects_invalid_cutoff(cutoff):
+    with pytest.raises(ValueError, match="cutoff"):
+        noncompact_kernel((7, 9), (1., 1.), 3., kernel="heat", cutoff_multiplier=cutoff)
+
+
+def test_noncompact_cartesian_kernel_resolves_narrow_and_broad_limits():
+    narrow = noncompact_kernel((7, 9), (1., 1.), 0.05, kernel="gaussian")
+    assert narrow[0, 0] == pytest.approx(1.)
+    assert narrow[1, 0] == pytest.approx(np.exp(-400), rel=1e-12)
+    broad = noncompact_kernel((7, 9), (1., 1.), 100., kernel="heat")
+    np.testing.assert_allclose(broad, np.full((7, 9), 1 / 63), atol=1e-15)
 
 
 def test_periodic_filter_and_matched_kernel_match_direct_sums():
