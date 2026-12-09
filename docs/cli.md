@@ -3,10 +3,9 @@
 The unified interface is under development. The implemented paths are
 the global spherical-harmonic, spherical longitude-FFT, spherical pairwise and
 periodic Cartesian FFT backends, with geometric vertical velocity,
-endpoint increments, a standard mollifier H and matched G = H * H by default.
-The kernel must be selected explicitly. The spherical harmonic and Cartesian
-FFT backends also support full-domain Gaussian and heat kernels. All four backends support the
-same kernel for G and H. The interface accepts planned choices for other backends, boundaries,
+and endpoint increments. The kernel must be selected explicitly; all four
+backends support mollifier, Gaussian and heat H, with matched G = H * H by
+default or the same kernel for G and H as an alternative. The interface accepts planned choices for other backends, boundaries,
 surface-intersection handling, horizontal-derivative-only diagnostics, pressure velocity,
 potential-temperature levels and midpoint increments, but rejects them with
 an explicit error. Do not interpret a listed choice as an implemented feature.
@@ -14,7 +13,9 @@ The existing commands remain available.
 For a complete real-data example, see the [ERA5 tutorial](era5-tutorial.md).
 
 Install the harmonic dependency with `pip install 'lossett[harmonic]'`, or
-the pairwise dependency with `pip install 'lossett[acceleration]'`. The
+the pairwise dependency with `pip install 'lossett[acceleration]'`. Matched
+spherical spatial Gaussian and truncated heat kernels also require
+`pip install 'lossett[spatial]'` (SciPy). The
 installed `lossett` command is equivalent to `python -m lossett.cli`. For
 example, with a height-coordinate Boussinesq input:
 
@@ -60,7 +61,7 @@ vertical levels are still required, as is `--vertical-velocity-type w`.
 The output records this treatment and the variables actually read.
 
 For spherical calculations, `--backend fft` uses longitude-FFT convolutions
-with the coherent mollifier G for increments and H for LES, and finite-difference
+with G for increments and H for LES, and finite-difference
 horizontal derivatives. It accepts both supported vertical-coordinate types,
 fluids and atmosphere modes. Its quadrature is **not row-normalized**: at each
 output origin, `kernel_mass` is the discrete weighted integral of the normalized
@@ -72,8 +73,8 @@ establish convergence; check both the filtering and derivatives. Changing the
 tolerance does not normalize or improve the quadrature. `--lmax` and `--threads`
 other than 1 are unsupported for this backend.
 
-For spherical calculations, `--backend pairwise` uses the optimized compact
-support pairwise workflow with fused increment decomposition, exact moment
+For spherical calculations, `--backend pairwise` uses a pairwise workflow
+with fused increment decomposition, exact moment
 deduplication, bounded ring and filtered-row caches, and vector-only filtering
 on the outer LES stencil levels. It supports the same transfer, kernel
 relationship, fluid, atmosphere and vertical-coordinate choices as spherical
@@ -91,7 +92,7 @@ the same sampled kernel is used for G and H; their nominal support radii are
 equal. Matched and same-kernel transfers are different diagnostics and their
 increment and LES values should not be assumed equal. For mollifiers, G's nominal support must be smaller than half
 each periodic domain length. Gaussian and heat instead use a periodized,
-sampled Gaussian with full-domain support; in Cartesian geometry their 1/e
+sampled Gaussian, full-domain by default; in Cartesian geometry their 1/e
 radius and diffusion length describe the same profile. Matched G is the exact
 discrete convolution of this sampled H, not generally the continuously sampled
 heat kernel at doubled time. Derivatives are horizontal FFT derivatives with
@@ -101,15 +102,67 @@ vertical convergence for the application. Cartesian outputs use `x` and `y`
 dimensions and record the original coordinate names in metadata. `--lmax` and
 `--threads` other than 1 are not supported on this path.
 
-For spherical harmonics and Cartesian FFT, `--kernel gaussian` and
-`--kernel heat` use the full sphere or periodic domain, respectively. Supply
+For all backends, `--kernel gaussian` and `--kernel heat` require
 `--representative-lengths`, not `--support-radii`: after
 dividing by `--representative-factor`, the result is H's Gaussian 1/e radius
 or heat diffusion length, respectively. These kernels require H as the scale
-reference; `--scale-reference g` is rejected. Matched G is the convolution
-H * H, not an independently truncated kernel. The output records H's effective
-radius and the full-domain support radius for both kernels. Spherical FFT and
-pairwise support for Gaussian and heat is not yet available through the CLI.
+reference; `--scale-reference g` is rejected.
+
+The harmonic backend defaults to full-sphere support and also accepts a
+cutoff. Spherical FFT and pairwise require an explicit choice: `--kernel-full-support`, or
+`--kernel-cutoff-multiplier N`. Full-sphere spatial calculations may be very
+expensive. A cutoff clips H's scalar endpoint profile at N times its effective
+radius and renormalizes it; matched G remains the convolution H * H, not an
+independently truncated kernel. G's support can therefore be twice H's cutoff,
+up to the antipode. Spatial matched moments use an adaptively checked numerical
+table; interpolation checks are empirical, not a rigorous global error bound.
+Harmonic cutoff support is nominal before spectral truncation, which can spread
+the represented kernel beyond the nominal cutoff. Building a matched spatial
+table can take several minutes, particularly for truncated heat kernels; tables
+are reused within a process for the same scale, kernel and cutoff.
+
+Cartesian FFT defaults to full periodic support and also accepts either
+`--kernel-full-support` or `--kernel-cutoff-multiplier N`. It clips the
+original-plane profile before periodic image summation and normalizes the
+sampled H. Matched G is its discrete periodic convolution. Output records
+the effective radius, nominal support radii, support choice, and multiplier
+when supplied.
+
+For example, the spherical FFT backend can select truncated heat H with:
+
+```bash
+python -m lossett.cli \
+  --input velocity.nc --output-dir results \
+  --geometry spherical --fluid boussinesq --backend fft \
+  --vertical-coordinate-type z --vertical-coordinate height \
+  --levels 1000 --vertical-velocity-type w --times 0 \
+  --transfer-type both --kernel heat --representative-lengths 400000 \
+  --kernel-cutoff-multiplier 3
+```
+
+### Choosing a spherical cutoff
+
+As a starting point, use a multiplier of at least **3**; use **4** when a
+smaller kernel truncation error is needed. The following examples compare
+truncated and full-sphere H for both kernels on a 6371 km sphere, at effective
+radii of 400, 1000, 2000 and 4000 km. The table gives the largest value among
+those eight cases, rounded upward. Reproduce the individual values with
+`python -m experiments.group_filter.noncompact_cutoff_mass`
+([experiment](../experiments/group_filter/noncompact_cutoff_mass.py)).
+
+| Multiplier | Omitted H endpoint mass fraction, ε | Bound on each H harmonic response error | Bound on each matched G response error |
+| --- | ---: | ---: | ---: |
+| 2 | 1.83e-2 | 3.66e-2 | 7.32e-2 |
+| 3 | 1.24e-4 | 2.48e-4 | 4.96e-4 |
+| 4 | 1.12e-7 | 2.24e-7 | 4.48e-7 |
+
+These are conservative absolute response bounds: normalizing truncated H
+changes any scalar degree multiplier by at most 2ε, and squaring it for
+matched G changes it by at most 4ε. They are not relative errors in a
+particular transfer field. The examples do not establish bounds at other
+effective radii, on a discrete grid, or for Cartesian periodization. Check
+cutoff and grid convergence for the actual calculation, especially where a
+transfer is close to zero.
 
 ## TOML configuration
 
@@ -146,6 +199,9 @@ parser defaults do not override the file. `--no-compute-decomposition` overrides
 `compute_decomposition = true`; `--compute-decomposition` overrides `false`.
 Explicitly choosing support radii or representative lengths, or a reference
 density or density variable, replaces the alternative specified in the file.
+Likewise, `--kernel-full-support` overrides a TOML cutoff multiplier and
+`--kernel-cutoff-multiplier` overrides TOML full support. TOML uses the
+boolean `kernel_full_support` and numeric `kernel_cutoff_multiplier`.
 Paths in the file are relative to the current working directory, not the
 configuration file. Keys, value types and enumerated choices are checked even
 when overridden; other checks apply to the effective options.
@@ -200,8 +256,10 @@ not the older harmonic-specific CLI.
 | `--transfer-type` | Required | `increment`, `les`, or `both`. |
 | `--compute-decomposition`, `--no-compute-decomposition` | Off | Include or omit the four components along with the total. |
 | `--output-dtype` | `float32` | Transfer storage type, `float32` or `float64`; computation remains float64. |
-| `--kernel` | Required | `mollifier` on all backends; `heat` and `gaussian` on spherical harmonics and Cartesian FFT. |
+| `--kernel` | Required | `mollifier`, `heat`, or `gaussian` on all backends. |
 | `--kernel-relationship` | `matched` | `matched` means G = H * H; `same` means G = H. |
+| `--kernel-full-support`, `--no-kernel-full-support` | Off | Explicitly choose full support for a Gaussian or heat kernel. Required on spherical FFT/pairwise unless a cutoff is chosen. |
+| `--kernel-cutoff-multiplier` | None | Clip Gaussian or heat H at this positive multiple of its effective radius. |
 | `--increment-position` | `endpoint` | `endpoint` or planned `midpoint`. |
 | `--support-radii` | Required unless representative lengths supplied | One or more distinct nominal mollifier support radii in metres. |
 | `--representative-lengths` | Required unless support radii supplied | One or more representative physical lengths in metres, mutually exclusive with support radii. |

@@ -58,6 +58,10 @@ def _parser():
     parser.add_argument("--output-dtype", choices=("float32", "float64"), default="float32")
     parser.add_argument("--kernel", choices=("mollifier", "heat", "gaussian"), required=True)
     parser.add_argument("--kernel-relationship", choices=("matched", "same"), default="matched")
+    parser.add_argument("--kernel-full-support", action=argparse.BooleanOptionalAction, default=False,
+                        help="explicitly use full support for a Gaussian or heat kernel")
+    parser.add_argument("--kernel-cutoff-multiplier", type=float,
+                        help="clip H's scalar endpoint profile at this multiple of its effective radius")
     parser.add_argument("--increment-position", choices=("endpoint", "midpoint"), default="endpoint")
     scales = parser.add_mutually_exclusive_group(required=True)
     scales.add_argument("--support-radii", type=float, nargs="+", help="nominal support radii in m")
@@ -147,6 +151,10 @@ def _parse_arguments(argv=None):
     for alternatives in ({"support_radii", "representative_lengths"}, {"reference_density", "density_variable"}):
         if overridden & alternatives:
             overridden.update(alternatives)
+    if "--kernel-full-support" in supplied:
+        overridden.add("kernel_cutoff_multiplier")
+    if "--kernel-cutoff-multiplier" in supplied:
+        overridden.add("kernel_full_support")
     config_argv = [token for key, tokens in config_tokens.items() if key not in overridden for token in tokens]
     return parser.parse_args(config_argv + argv)
 
@@ -183,13 +191,22 @@ def _check_supported(args):
     ):
         if selected not in supported:
             raise NotImplementedError(f"{message} is not yet implemented in the unified CLI")
+    if args.kernel_full_support and args.kernel_cutoff_multiplier is not None:
+        raise ValueError("choose either full support or a cutoff multiplier")
+    if args.kernel_cutoff_multiplier is not None and (
+        not np.isfinite(args.kernel_cutoff_multiplier) or args.kernel_cutoff_multiplier <= 0
+    ):
+        raise ValueError("kernel cutoff multiplier must be positive and finite")
+    if args.kernel == "mollifier" and (args.kernel_full_support or args.kernel_cutoff_multiplier is not None):
+        raise ValueError("kernel support options apply only to Gaussian and heat")
     if args.kernel != "mollifier":
         if args.representative_lengths is None:
             raise ValueError("Gaussian and heat kernels require representative lengths, not support radii")
         if args.scale_reference not in (None, "h"):
             raise ValueError("Gaussian and heat representative lengths must describe H")
-        if args.geometry == "spherical" and args.backend not in ("auto", "harmonic"):
-            raise NotImplementedError("spherical Gaussian and heat kernels currently require the harmonic backend")
+        if args.geometry == "spherical" and args.backend in ("fft", "pairwise"):
+            if not args.kernel_full_support and args.kernel_cutoff_multiplier is None:
+                raise ValueError("spherical spatial Gaussian and heat kernels require an explicit support choice")
     if args.base_radius <= 0 or not np.isfinite(args.base_radius):
         raise ValueError("base radius must be positive and finite")
     if args.gravity <= 0 or not np.isfinite(args.gravity):
@@ -484,9 +501,12 @@ def _calculate(ds, args):
                                fluid=args.fluid, atmosphere=args.atmosphere,
                                shallow_radius=args.base_radius if args.atmosphere == "shallow" else None)
                 if backend == "harmonic":
-                    options.update(lmax=lmax, threads=args.threads, kernel=args.kernel)
+                    options.update(lmax=lmax, threads=args.threads, kernel=args.kernel,
+                                   cutoff_multiplier=args.kernel_cutoff_multiplier)
                 else:
-                    options["quadrature_tolerance"] = tolerance
+                    options.update(quadrature_tolerance=tolerance, kernel=args.kernel,
+                                   cutoff_multiplier=args.kernel_cutoff_multiplier,
+                                   full_support=args.kernel_full_support)
                 inputs = (np.deg2rad(lat), np.deg2rad(lon), radii[stencil], coord[stencil],
                           None if rho is None else rho[stencil], args.gravity, *fields, scale)
                 if backend == "pairwise":
@@ -540,9 +560,12 @@ def _calculate(ds, args):
         metric_radii = np.array([args.base_radius if args.atmosphere == "shallow" else radii[s[1]]
                                  for s in stencils])
         full_support = np.broadcast_to(np.pi * metric_radii[:, None], (len(stencils), len(supports)))
+        h_support = (full_support if args.kernel_cutoff_multiplier is None
+                     else np.minimum(full_support, supports[None, :] * args.kernel_cutoff_multiplier))
+        g_support = np.minimum(full_support, h_support * (2 if args.kernel_relationship == "matched" else 1))
         scale_variables = {
-            "g_support_radius": (("level", "scale"), full_support),
-            "h_support_radius": (("level", "scale"), full_support),
+            "g_support_radius": (("level", "scale"), g_support),
+            "h_support_radius": (("level", "scale"), h_support),
             "h_effective_radius": ("scale", supports),
         }
     out = xr.Dataset(
@@ -589,7 +612,7 @@ def _calculate(ds, args):
                "limitations": (
                    ("nominal compact support before spectral truncation; convergence is not guaranteed"
                     if args.kernel == "mollifier"
-                    else "full-sphere kernel with finite spectral bandwidth; convergence is not guaranteed")
+                    else "finite-bandwidth representation of the chosen kernel; convergence is not guaranteed")
                    if backend == "harmonic" else
                    "finite grid quadrature and finite-difference derivatives; convergence is not guaranteed")},
     )
@@ -607,6 +630,10 @@ def _calculate(ds, args):
             out["kernel_mass"] = (("time", "level", "scale", "formulation", "latitude", "longitude"), masses)
         out.kernel_mass.attrs.update(units="1", long_name="unnormalized kernel quadrature mass",
                                      description="G for increment, H for LES")
+    if args.kernel != "mollifier":
+        out.attrs["kernel_support"] = "full" if args.kernel_cutoff_multiplier is None else "cutoff"
+        if args.kernel_cutoff_multiplier is not None:
+            out.attrs["kernel_cutoff_multiplier"] = args.kernel_cutoff_multiplier
     if args.reference_pressure is not None:
         out.attrs["reference_pressure_input_value"] = args.reference_pressure
         out.attrs["reference_radius_at_pressure_m"] = args.reference_radius
@@ -628,7 +655,11 @@ def _calculate(ds, args):
                                     else "heat diffusion length, sqrt(4t) times metric radius"),
         )
         for name in ("h_support_radius", "g_support_radius"):
-            out[name].attrs["description"] = "Full sphere: half the metric sphere circumference."
+            out[name].attrs["description"] = (
+                "Full sphere: half the metric sphere circumference."
+                if args.kernel_cutoff_multiplier is None else
+                "Nominal cutoff support radius, limited by half the metric sphere circumference."
+            )
     out.latitude.attrs["units"] = "degrees_north"
     out.longitude.attrs["units"] = "degrees_east"
     out.latitude.attrs["standard_name"] = "latitude"
@@ -699,7 +730,8 @@ def _calculate_cartesian(ds, args):
             if 2 * h_radius / max(spacing) < 10:
                 warnings.warn("H effective diameter is below 10 grid spacings; convergence is not guaranteed",
                               UserWarning, stacklevel=2)
-            h_kernel = noncompact_kernel((len(x), len(y)), spacing, h_radius, kernel=args.kernel)
+            h_kernel = noncompact_kernel((len(x), len(y)), spacing, h_radius, kernel=args.kernel,
+                                         cutoff_multiplier=args.kernel_cutoff_multiplier)
         kernels.append((h_kernel, matched_kernel(h_kernel) if matched else h_kernel))
     waves = []
     for n, step in zip((len(x), len(y)), spacing):
@@ -761,9 +793,12 @@ def _calculate_cartesian(ds, args):
         }
     else:
         full_support = np.full_like(supports, np.hypot(len(x) * spacing[0] / 2, len(y) * spacing[1] / 2))
+        h_support = (full_support if args.kernel_cutoff_multiplier is None
+                     else np.minimum(full_support, supports * args.kernel_cutoff_multiplier))
+        g_support = np.minimum(full_support, h_support * (2 if args.kernel_relationship == "matched" else 1))
         scale_variables = {
-            "g_support_radius": ("scale", full_support),
-            "h_support_radius": ("scale", full_support),
+            "g_support_radius": ("scale", g_support),
+            "h_support_radius": ("scale", h_support),
             "h_effective_radius": ("scale", supports),
         }
     out = xr.Dataset(
@@ -806,6 +841,10 @@ def _calculate_cartesian(ds, args):
                "input_vertical_unit": unit, "resolved_config": json.dumps(resolved, sort_keys=True, allow_nan=False),
                "limitations": "periodic discrete convolution; nonlinear products are not dealiased; convergence is not guaranteed"},
     )
+    if args.kernel != "mollifier":
+        out.attrs["kernel_support"] = "full" if args.kernel_cutoff_multiplier is None else "cutoff"
+        if args.kernel_cutoff_multiplier is not None:
+            out.attrs["kernel_cutoff_multiplier"] = args.kernel_cutoff_multiplier
     if rho is not None:
         out["reference_density"] = (("level", "stencil"), np.array([rho[s] for s in stencils]))
         out.reference_density.attrs["units"] = "kg m-3"
@@ -822,7 +861,11 @@ def _calculate_cartesian(ds, args):
                                     else "heat diffusion length, sqrt(4t)"),
         )
         for name in ("h_support_radius", "g_support_radius"):
-            out[name].attrs["description"] = "Full periodic domain: half the domain diagonal."
+            out[name].attrs["description"] = (
+                "Full periodic domain: half the domain diagonal."
+                if args.kernel_cutoff_multiplier is None else
+                "Nominal cutoff support radius on the periodic domain, limited by half the domain diagonal."
+            )
     if args.subdomain is not None:
         xmin, xmax, ymin, ymax = args.subdomain
         if not (xmin <= xmax and ymin <= ymax):

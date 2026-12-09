@@ -3,11 +3,22 @@ import pytest
 from scipy.integrate import quad
 from scipy.special import eval_jacobi
 
+from experiments.group_filter.noncompact_cutoff_mass import cutoff_tail_fraction
 from lossett.calc.harmonic_vector_filter import _gaussian_scalar_multipliers
 from lossett.filtering.group_kernels import (
     _heat_scalar_density, heat_fiber_moments, noncompact_les_fiber_moments, noncompact_matched_fiber_moments,
     noncompact_matched_fiber_table, noncompact_matched_scalar,
 )
+
+
+@pytest.mark.parametrize("kernel", ["gaussian", "heat"])
+def test_cutoff_tail_approaches_planar_limit(kernel):
+    actual = cutoff_tail_fraction(kernel, effective_radius_km=100., multiplier=2.)
+    np.testing.assert_allclose(actual, np.exp(-4), rtol=0.001, atol=0)
+
+
+def test_cutoff_tail_is_zero_when_cutoff_covers_sphere():
+    assert cutoff_tail_fraction("gaussian", effective_radius_km=4000., multiplier=6.) == 0.
 
 
 @pytest.mark.parametrize("scale", [0.001, 0.02, 0.2, 0.4, 1.])
@@ -281,6 +292,22 @@ def test_full_heat_fiber_table_matches_exact_semigroup():
     mu = np.linspace(-1., 1., 11)
     table = noncompact_matched_fiber_table(0.4, kernel="heat")
     np.testing.assert_allclose(table(mu), heat_fiber_moments(mu, 2 * 0.4**2), rtol=1e-12, atol=1e-13)
+
+
+def test_matched_fiber_table_reports_missing_spatial_dependency(monkeypatch):
+    import builtins
+
+    original_import = builtins.__import__
+
+    def reject_scipy(name, *args, **kwargs):
+        if name == "scipy.interpolate":
+            raise ModuleNotFoundError("No module named 'scipy'", name="scipy")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", reject_scipy)
+    assert np.isfinite(noncompact_matched_fiber_table(0.41, kernel="heat")(np.array([1.]))[0]).all()
+    with pytest.raises(ModuleNotFoundError, match=r"lossett\[spatial\]"):
+        noncompact_matched_fiber_table(0.27, kernel="gaussian", cutoff_multiplier=2.)
 
 
 def test_matched_fiber_table_resolves_narrow_kernel():

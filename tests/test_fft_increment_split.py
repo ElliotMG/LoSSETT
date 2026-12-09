@@ -91,3 +91,31 @@ def test_spherical_fft_increment_manufactured_flow_converges(relationship):
                       / np.linalg.norm(reference[selected, :, 0]))
     assert errors[0] < 0.01
     assert errors[1] < errors[0] * 0.4
+
+
+@pytest.mark.parametrize("kernel", ["gaussian", "heat"])
+def test_spherical_fft_increment_truncated_matched_kernel_converges(kernel, monkeypatch):
+    from lossett.calc.harmonic_increment_filter import calculate_increment as harmonic_increment
+
+    if kernel == "heat":
+        from functools import partial
+        from lossett.filtering import group_kernels
+        monkeypatch.setattr(group_kernels, "noncompact_matched_fiber_table",
+                            partial(group_kernels.noncompact_matched_fiber_table, tolerance=1e-4))
+    errors = []
+    for nlat in (17, 33):
+        lat = np.linspace(-np.pi / 2, np.pi / 2, nlat)
+        lon = np.arange(2 * nlat) * 2 * np.pi / (2 * nlat)
+        shape = (3, nlat, len(lon))
+        zeros = np.zeros(shape)
+        v = np.broadcast_to(10 * np.cos(lat)[None, :, None], shape)
+        args = (lat, lon, [99., 100., 101.], [-1., 0., 1.], None, 9.81, zeros, v, zeros, 0.4)
+        options = dict(coordinate_type="height", fluid="boussinesq", atmosphere="shallow",
+                       shallow_radius=100., kernel=kernel, cutoff_multiplier=2.)
+        actual, _ = calculate_increment(*args, quadrature_tolerance=0.02, **options)
+        reference = harmonic_increment(*args, lmax=4, **options)
+        selected = np.abs(lat) < np.deg2rad(75)
+        errors.append(np.linalg.norm(actual[selected, :, 0] - reference[selected, :, 0])
+                      / np.linalg.norm(reference[selected, :, 0]))
+    assert errors[1] < errors[0]
+    assert errors[1] < 0.025

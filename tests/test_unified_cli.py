@@ -509,6 +509,32 @@ def test_noncompact_full_support_uses_each_deep_metric_radius(tmp_path):
         np.testing.assert_allclose(out.g_support_radius[:, 0], np.pi * np.array([101., 103.]))
 
 
+@pytest.mark.parametrize("kernel", ["gaussian", "heat"])
+def test_spherical_harmonic_cli_uses_cutoff_for_both_formulations(tmp_path, kernel):
+    source = tmp_path / "input.nc"
+    ds = _input(source)
+    args = _arguments(source, tmp_path)
+    args[args.index("--kernel") + 1] = kernel
+    args[args.index("--support-radii")] = "--representative-lengths"
+    args[args.index("--representative-lengths") + 1] = "40"
+    args += ["--kernel-cutoff-multiplier", "2", "--compute-decomposition", "--output-dtype", "float64"]
+    with pytest.warns(UserWarning):
+        main(args)
+    zero = np.zeros((3, 9, 16))
+    inputs = (np.deg2rad(ds.lat), np.deg2rad(ds.lon), [101., 102., 103.], [1., 2., 3.],
+              None, None, zero, zero, ds.w.values[1, 1:4], 0.2)
+    options = dict(lmax=2, coordinate_type="height", fluid="boussinesq", atmosphere="shallow",
+                   shallow_radius=100., kernel=kernel, cutoff_multiplier=2.)
+    expected = np.stack((calculate_increment(*inputs, **options), calculate_les(*inputs, **options)[0]))
+    with xr.open_dataset(tmp_path / "transfer.nc") as out:
+        assert out.attrs["kernel_support"] == "cutoff"
+        assert out.attrs["kernel_cutoff_multiplier"] == 2.
+        np.testing.assert_allclose(out.h_support_radius, [[80.]])
+        np.testing.assert_allclose(out.g_support_radius, [[160.]])
+        np.testing.assert_allclose(out.transfer.values[0, 0, 0], np.moveaxis(expected, -1, 1),
+                                   rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("options, message", [
     (["--kernel", "gaussian"], "representative lengths"),
     (["--kernel", "heat", "--representative-lengths", "40", "--scale-reference", "g"], "H"),
@@ -585,14 +611,90 @@ def test_toml_config_runs_full_sphere_heat_kernel(tmp_path):
 
 
 @pytest.mark.parametrize("backend", ["fft", "pairwise"])
-def test_noncompact_spatial_kernel_is_explicitly_unimplemented(tmp_path, backend):
+def test_noncompact_spatial_cli_requires_support_choice(tmp_path, backend):
     argv = _arguments(tmp_path / "input.nc", tmp_path)
     for option in ("--support-radii", "--lmax"):
         index = argv.index(option)
         del argv[index:index + 2]
     argv += ["--kernel", "heat", "--representative-lengths", "40", "--backend", backend]
-    with pytest.raises(NotImplementedError, match="harmonic backend"):
+    with pytest.raises(ValueError, match="support"):
         main(argv + ["--validate-config"])
+    main(argv + ["--kernel-full-support", "--validate-config"])
+    main(argv + ["--kernel-cutoff-multiplier", "2", "--validate-config"])
+    with pytest.raises(ValueError, match="support"):
+        main(argv + ["--kernel-full-support", "--kernel-cutoff-multiplier", "2", "--validate-config"])
+    with pytest.raises(ValueError, match="cutoff"):
+        main(argv + ["--kernel-cutoff-multiplier", "0", "--validate-config"])
+
+
+@pytest.mark.parametrize("backend,kernel,relationship,cutoff", [
+    ("fft", "gaussian", "same", 2.),
+    ("fft", "gaussian", "matched", 2.),
+    ("pairwise", "heat", "matched", None),
+])
+def test_noncompact_spatial_cli_records_support(tmp_path, backend, kernel, relationship, cutoff):
+    source = tmp_path / "input.nc"
+    ds = _input(source)
+    argv = _arguments(source, tmp_path)
+    for option in ("--support-radii", "--lmax"):
+        index = argv.index(option)
+        del argv[index:index + 2]
+    argv[argv.index("--kernel") + 1] = kernel
+    argv += ["--representative-lengths", "40", "--backend", backend,
+             "--kernel-relationship", relationship, "--quadrature-tolerance", "10",
+             "--compute-decomposition", "--output-dtype", "float64"]
+    argv += (["--kernel-full-support"] if cutoff is None
+             else ["--kernel-cutoff-multiplier", str(cutoff)])
+    with pytest.warns(UserWarning):
+        main(argv)
+    latitude, longitude = np.deg2rad(ds.lat.values), np.deg2rad(ds.lon.values)
+    fields = [ds[name].values[1, 1:4] for name in ("u", "v", "w")]
+    inputs = (latitude, longitude, [101., 102., 103.], [1., 2., 3.], None, 9.81, *fields, 0.2)
+    options = dict(coordinate_type="height", fluid="boussinesq", atmosphere="shallow",
+                   shallow_radius=100., quadrature_tolerance=10., kernel=kernel,
+                   cutoff_multiplier=cutoff, full_support=cutoff is None)
+    if backend == "fft":
+        from lossett.calc.spherical_fft_increment_filter import calculate_increment as fft_increment
+        from lossett.calc.spherical_fft_les_filter import calculate_les as fft_les
+        expected = np.stack((fft_increment(*inputs, kernel_relationship=relationship, **options)[0],
+                             fft_les(*inputs, **options)[0]))
+    else:
+        from lossett.calc.spherical_pairwise_filter import PairwiseMap
+        expected = PairwiseMap(*inputs, kernel_relationship=relationship, **options).calculate(
+            ("increment", "les"), decomposition=True,
+        )[0]
+    h_support = np.pi * 100 if cutoff is None else min(40 * cutoff, np.pi * 100)
+    g_support = min(h_support * (2 if relationship == "matched" else 1), np.pi * 100)
+    with xr.open_dataset(tmp_path / "transfer.nc") as out:
+        assert out.attrs["kernel"] == kernel
+        assert out.attrs["backend"] == backend
+        assert out.attrs["kernel_support"] == ("full" if cutoff is None else "cutoff")
+        if cutoff is not None:
+            assert out.attrs["kernel_cutoff_multiplier"] == cutoff
+            assert "cutoff" in out.h_support_radius.attrs["description"].lower()
+        np.testing.assert_allclose(out.h_effective_radius, [40.])
+        np.testing.assert_allclose(out.h_support_radius, [[h_support]])
+        np.testing.assert_allclose(out.g_support_radius, [[g_support]])
+        np.testing.assert_allclose(out.transfer.values[0, 0, 0], np.moveaxis(expected, -1, 1),
+                                   rtol=2e-12, atol=2e-13)
+
+
+def test_cli_support_choice_overrides_toml_alternative(tmp_path):
+    config = tmp_path / "run.toml"
+    contents = (_config(tmp_path / "input.nc", tmp_path).replace('kernel = "mollifier"', 'kernel = "heat"')
+                .replace("support_radii = [80]", "representative_lengths = [40]")
+                .replace("lmax = 2", 'backend = "fft"'))
+    config.write_text(contents + "\nkernel_full_support = true\n")
+    args = _parse_arguments(["--config", str(config), "--kernel-cutoff-multiplier", "2"])
+    assert args.kernel_cutoff_multiplier == 2 and not args.kernel_full_support
+    _check_supported(args)
+    config.write_text(contents + "\nkernel_cutoff_multiplier = 2\n")
+    args = _parse_arguments(["--config", str(config), "--kernel-full-support"])
+    assert args.kernel_full_support and args.kernel_cutoff_multiplier is None
+    _check_supported(args)
+    args = _parse_arguments(["--config", str(config), "--no-kernel-full-support"])
+    assert not args.kernel_full_support and args.kernel_cutoff_multiplier == 2
+    _check_supported(args)
 
 
 def test_toml_configuration_cli_overrides_and_resolved_metadata(tmp_path):

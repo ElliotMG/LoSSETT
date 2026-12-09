@@ -12,10 +12,12 @@ from lossett.calc.harmonic_derivatives import spectral_shell_fields
 from lossett.calc.harmonic_les_filter import calculate_les
 from experiments.group_filter.harmonic_les_grid_refinement import main as grid_refinement
 from lossett.calc.harmonic_vector_filter import (
-    _gaussian_scalar_multipliers, filter_tensor, filter_velocity, filter_velocity_product,
+    _gaussian_scalar_multipliers, _response, filter_tensor, filter_velocity, filter_velocity_product,
 )
 from lossett.calc.group_filter import group_filter_shell
-from lossett.filtering.group_kernels import _mollifier_scalar_multipliers, _mollifier_spectral_coefficients
+from lossett.filtering.group_kernels import (
+    _mollifier_scalar_multipliers, _mollifier_spectral_coefficients, heat_fiber_moments,
+)
 
 
 def grid(nlat=65, nlon=128):
@@ -69,6 +71,45 @@ def test_harmonic_velocity_and_matched_composition(kernel):
     twice = filter_velocity(lat, lon, *filtered, scale, lmax=degree, kernel=kernel)
     matched = filter_velocity(lat, lon, u, v, w, scale, lmax=degree, kind="increment", kernel=kernel)
     np.testing.assert_allclose(twice, matched, atol=3e-13)
+
+
+@pytest.mark.parametrize("kernel", ["gaussian", "heat"])
+def test_harmonic_truncated_kernel_response_and_composition(kernel):
+    scale, cutoff, degree = 0.4, 2., 20
+    nodes, weights = np.polynomial.legendre.leggauss(600)
+    theta = scale * cutoff * (nodes + 1)
+    profile = (np.exp(-(theta / (2 * scale))**2) if kernel == "gaussian"
+               else heat_fiber_moments(np.cos(theta), scale**2)[0])
+    weighted = weights * np.sin(theta) * profile
+    expected = weighted @ np.polynomial.legendre.legvander(np.cos(theta), degree)
+    expected /= expected[0]
+    h = _response(scale, degree, "les", kernel, cutoff_multiplier=cutoff)
+    g = _response(scale, degree, "increment", kernel, cutoff_multiplier=cutoff)
+    np.testing.assert_allclose(h, expected, rtol=0, atol=2e-12)
+    np.testing.assert_allclose(g, expected**2, rtol=0, atol=4e-12)
+    lat, lon, normal, east, north = grid(33, 64)
+    u, v, w = velocity(normal, east, north)
+    filtered = filter_velocity(lat, lon, u, v, w, scale, lmax=degree, kernel=kernel,
+                               cutoff_multiplier=cutoff)
+    twice = filter_velocity(lat, lon, *filtered, scale, lmax=degree, kernel=kernel,
+                            cutoff_multiplier=cutoff)
+    matched = filter_velocity(lat, lon, u, v, w, scale, lmax=degree, kind="increment",
+                              kernel=kernel, cutoff_multiplier=cutoff)
+    np.testing.assert_allclose(twice, matched, atol=3e-13)
+
+
+@pytest.mark.parametrize("scale,cutoff", [(0.02, 2.), (0.2, 0.5), (0.7, 2.)])
+def test_truncated_heat_response_matches_endpoint_quadrature(scale, cutoff):
+    degree = 160
+    upper = min(2 * scale * cutoff, np.pi)
+    nodes, weights = np.polynomial.legendre.leggauss(600)
+    theta = upper * (nodes + 1) / 2
+    profile = heat_fiber_moments(np.cos(theta), scale**2)[0]
+    weighted = weights * np.sin(theta) * profile
+    expected = weighted @ np.polynomial.legendre.legvander(np.cos(theta), degree)
+    expected /= expected[0]
+    actual = _response(scale, degree, "les", "heat", cutoff_multiplier=cutoff)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-12)
 
 
 @pytest.mark.parametrize("scale", [0.02, 0.2, 0.7])

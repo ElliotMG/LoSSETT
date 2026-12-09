@@ -95,7 +95,8 @@ def test_cartesian_cli_matches_direct_periodic_sums(tmp_path, fluid, output_form
 
 @pytest.mark.parametrize("kernel", ["gaussian", "heat"])
 @pytest.mark.parametrize("relationship", ["same", "matched"])
-def test_cartesian_noncompact_cli_matches_periodic_sums(tmp_path, kernel, relationship):
+@pytest.mark.parametrize("cutoff", [None, 1.])
+def test_cartesian_noncompact_cli_matches_periodic_sums(tmp_path, kernel, relationship, cutoff):
     source = tmp_path / "input.nc"
     velocity, gradient = _input(source)
     args = _args(source, tmp_path)
@@ -103,9 +104,11 @@ def test_cartesian_noncompact_cli_matches_periodic_sums(tmp_path, kernel, relati
     args[args.index("--support-radii")] = "--representative-lengths"
     args[args.index("--representative-lengths") + 1] = "6"
     args += ["--representative-factor", "2", "--kernel-relationship", relationship]
+    if cutoff is not None:
+        args += ["--kernel-cutoff-multiplier", str(cutoff)]
     with pytest.warns(UserWarning):
         main(args)
-    h_kernel = noncompact_kernel((16, 18), (1., 1.), 3., kernel=kernel)
+    h_kernel = noncompact_kernel((16, 18), (1., 1.), 3., kernel=kernel, cutoff_multiplier=cutoff)
     g_kernel = matched_kernel(h_kernel) if relationship == "matched" else h_kernel
     origin = (3, 5)
     inc = increment_moments(velocity, gradient, origin, g_kernel, density_log_gradient=0.)
@@ -119,8 +122,11 @@ def test_cartesian_noncompact_cli_matches_periodic_sums(tmp_path, kernel, relati
         assert out.attrs["scale_reference"] == "h"
         np.testing.assert_array_equal(out.h_effective_radius, [3.])
         np.testing.assert_array_equal(out.representative_length, [6.])
-        np.testing.assert_allclose(out.h_support_radius, [np.hypot(8., 9.)])
-        np.testing.assert_allclose(out.g_support_radius, [np.hypot(8., 9.)])
+        h_support = np.hypot(8., 9.) if cutoff is None else min(3 * cutoff, np.hypot(8., 9.))
+        g_support = min(h_support * (2 if relationship == "matched" else 1), np.hypot(8., 9.))
+        np.testing.assert_allclose(out.h_support_radius, [h_support])
+        np.testing.assert_allclose(out.g_support_radius, [g_support])
+        assert out.attrs["kernel_support"] == ("full" if cutoff is None else "cutoff")
         actual = out.transfer.sel(x=origin[0], y=origin[1]).values[0, 0, 0, :, 0]
         np.testing.assert_allclose(actual, [inc["transfer"], -np.sum(stress * grad_mean)], atol=2e-15)
 

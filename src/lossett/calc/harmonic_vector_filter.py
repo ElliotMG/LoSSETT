@@ -10,7 +10,7 @@ from typing import Optional
 import ducc0
 import numpy as np
 
-from lossett.filtering.group_kernels import _mollifier_scalar_multipliers
+from lossett.filtering.group_kernels import _heat_scalar_density, _mollifier_scalar_multipliers
 
 
 def _validate_grid(latitude, longitude, lmax, threads, minimum_degree):
@@ -29,7 +29,8 @@ def _validate_grid(latitude, longitude, lmax, threads, minimum_degree):
     return lat, lon
 
 
-def _validate_filter(latitude, longitude, scale, lmax, kind, threads, minimum_degree, *, kernel="mollifier"):
+def _validate_filter(latitude, longitude, scale, lmax, kind, threads, minimum_degree, *,
+                     kernel="mollifier", cutoff_multiplier=None):
     lat, lon = _validate_grid(latitude, longitude, lmax, threads, minimum_degree)
     if kernel not in ("mollifier", "gaussian", "heat"):
         raise ValueError("kernel must be 'mollifier', 'gaussian', or 'heat'")
@@ -39,18 +40,34 @@ def _validate_filter(latitude, longitude, scale, lmax, kind, threads, minimum_de
         raise ValueError("mollifier scale must be between 0 and pi/2")
     if kind not in ("les", "increment"):
         raise ValueError("kind must be 'les' or 'increment'")
+    _validate_cutoff(kernel, cutoff_multiplier)
     return lat, lon
 
 
-def _response(scale, lmax, kind, kernel="mollifier"):
+def _validate_cutoff(kernel, cutoff_multiplier):
+    if cutoff_multiplier is not None:
+        if kernel == "mollifier":
+            raise ValueError("cutoff multiplier applies only to Gaussian and heat kernels")
+        if not np.isfinite(cutoff_multiplier) or cutoff_multiplier <= 0:
+            raise ValueError("cutoff multiplier must be positive and finite")
+
+
+def _response(scale, lmax, kind, kernel="mollifier", *, cutoff_multiplier=None):
+    _validate_cutoff(kernel, cutoff_multiplier)
     if kernel == "mollifier":
         response = _mollifier_scalar_multipliers(float(scale), lmax)
     elif kernel == "gaussian":
-        response = _gaussian_scalar_multipliers(float(scale), lmax, cutoff_multiplier=None)
+        response = _gaussian_scalar_multipliers(float(scale), lmax, cutoff_multiplier=cutoff_multiplier)
     elif kernel == "heat":
-        degrees = np.arange(lmax + 1, dtype=float)
-        with np.errstate(over="ignore"):
-            response = np.exp(-(scale * np.sqrt(degrees * (degrees + 1)))**2)
+        if cutoff_multiplier is None or 2 * scale * cutoff_multiplier >= np.pi:
+            degrees = np.arange(lmax + 1, dtype=float)
+            with np.errstate(over="ignore"):
+                response = np.exp(-(scale * np.sqrt(degrees * (degrees + 1)))**2)
+        else:
+            response = _endpoint_scalar_multipliers(
+                scale, lmax, cutoff_multiplier,
+                lambda theta: _heat_scalar_density(np.cos(theta), scale**2),
+            )
     else:
         raise ValueError("kernel must be 'mollifier', 'gaussian', or 'heat'")
     return response**2 if kind == "increment" else response
@@ -58,10 +75,13 @@ def _response(scale, lmax, kind, kernel="mollifier"):
 
 def _gaussian_scalar_multipliers(scale, degree, *, cutoff_multiplier: Optional[float] = None):
     """Scalar response for a Gaussian, using full support or a width cutoff."""
-    if cutoff_multiplier is not None and (
-        not np.isfinite(cutoff_multiplier) or cutoff_multiplier <= 0
-    ):
-        raise ValueError("cutoff multiplier must be positive and finite")
+    return _endpoint_scalar_multipliers(
+        scale, degree, cutoff_multiplier, lambda theta: np.exp(-(theta / (2 * scale))**2),
+    )
+
+
+def _endpoint_scalar_multipliers(scale, degree, cutoff_multiplier, profile):
+    _validate_cutoff("gaussian", cutoff_multiplier)
     nodes, weights = np.polynomial.legendre.leggauss(32)
     cutoff = np.pi if cutoff_multiplier is None else min(2 * scale * cutoff_multiplier, np.pi)
     # Resolve the narrow peak independently of the size of the full sphere.
@@ -79,12 +99,12 @@ def _gaussian_scalar_multipliers(scale, degree, *, cutoff_multiplier: Optional[f
     theta = np.concatenate(theta_parts)
     x = np.cos(theta)
     with np.errstate(over="ignore"):
-        weighted = np.concatenate(weight_parts) * np.sin(theta) * np.exp(-(theta / (2 * scale))**2)
+        weighted = np.concatenate(weight_parts) * np.sin(theta) * profile(theta)
     response = np.empty(degree + 1)
     previous = np.ones_like(x)
     response[0] = weighted @ previous
     if not np.isfinite(response[0]) or response[0] <= 0:
-        raise ArithmeticError("Gaussian response normalization could not be resolved")
+        raise ArithmeticError("kernel response normalization could not be resolved")
     if degree:
         current = x.copy()
         response[1] = weighted @ current
@@ -132,16 +152,17 @@ def _validate_velocity(lat, lon, eastward, northward, radial):
 
 
 def filter_velocity(latitude, longitude, eastward, northward, radial, scale, *,
-                    lmax, kind="les", threads=1, kernel="mollifier"):
+                    lmax, kind="les", threads=1, kernel="mollifier", cutoff_multiplier=None):
     """Apply a group filter to vector harmonics.
 
-    The Gaussian profile is exp(-(theta/(2*scale))**2) over the full sphere.
+    The Gaussian profile is exp(-(theta/(2*scale))**2).
     For the heat kernel, ``scale**2`` is the dimensionless diffusion time.
-    The default remains the compact mollifier.
+    Gaussian and heat use full support unless a cutoff multiplier is supplied.
     """
-    lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 1, kernel=kernel)
+    lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 1, kernel=kernel,
+                                cutoff_multiplier=cutoff_multiplier)
     u, v, w = _validate_velocity(lat, lon, eastward, northward, radial)
-    response = _response(scale, lmax, kind, kernel)
+    response = _response(scale, lmax, kind, kernel, cutoff_multiplier=cutoff_multiplier)
     horizontal = _filter_spin(np.stack((-v, u)), 1, response, lat, lon, lmax, threads)
     vertical = _filter_spin(w[None], 0, response, lat, lon, lmax, threads)
     return horizontal[1], -horizontal[0], vertical[0]
@@ -160,19 +181,22 @@ def _basis(lat, lon):
     return theta, phi, radial
 
 
-def filter_tensor(latitude, longitude, tensor, scale, *, lmax, kind="les", threads=1, kernel="mollifier"):
+def filter_tensor(latitude, longitude, tensor, scale, *, lmax, kind="les", threads=1, kernel="mollifier",
+                  cutoff_multiplier=None):
     """Filter a symmetric Cartesian tensor via its spin-0, spin-1 and spin-2 parts.
 
     The input is sampled on the original grid. The caller must ensure that any
     nonlinear products were formed on a grid resolving their full bandwidth.
     The Gaussian kernel has the same scale and cutoff as ``filter_velocity``.
     """
-    lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 2, kernel=kernel)
-    return _filter_tensor(lat, lon, tensor, scale, lmax, kind, threads, kernel=kernel)
+    lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 2, kernel=kernel,
+                                cutoff_multiplier=cutoff_multiplier)
+    return _filter_tensor(lat, lon, tensor, scale, lmax, kind, threads, kernel=kernel,
+                          cutoff_multiplier=cutoff_multiplier)
 
 
 def _filter_tensor(lat, lon, tensor, scale, lmax, kind, threads, *, output_grid=None, output_lmax=None,
-                   kernel="mollifier"):
+                   kernel="mollifier", cutoff_multiplier=None):
     tensor = np.asarray(tensor, dtype=float)
     if tensor.shape != (len(lat), len(lon), 3, 3) or not np.isfinite(tensor).all():
         raise ValueError("tensor must be finite and match the grid")
@@ -188,7 +212,7 @@ def _filter_tensor(lat, lon, tensor, scale, lmax, kind, threads, *, output_grid=
         return np.einsum("...i,...ij,...j->...", left, tensor, right)
 
     tt, pp = component(theta, theta), component(phi, phi)
-    response = _response(scale, lmax, kind, kernel)
+    response = _response(scale, lmax, kind, kernel, cutoff_multiplier=cutoff_multiplier)
     options = dict(output_grid=output_grid, output_lmax=output_lmax)
     trace = _filter_spin(((tt + pp) / 2)[None], 0, response, lat, lon, lmax, threads, **options)[0]
     rr = _filter_spin(component(radial, radial)[None], 0, response, lat, lon, lmax, threads, **options)[0]
@@ -210,14 +234,15 @@ def _filter_tensor(lat, lon, tensor, scale, lmax, kind, threads, *, output_grid=
 
 
 def filter_velocity_product(latitude, longitude, eastward, northward, radial, scale, *,
-                            lmax, kind="les", threads=1, kernel="mollifier"):
+                            lmax, kind="les", threads=1, kernel="mollifier", cutoff_multiplier=None):
     """Filter the outer product of the degree-lmax projection of velocity.
 
     The product is formed on a grid resolving degree 2*lmax, then filtered and
     truncated to lmax before synthesis back on the input grid.
     The Gaussian kernel has the same scale and cutoff as ``filter_velocity``.
     """
-    lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 2, kernel=kernel)
+    lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 2, kernel=kernel,
+                                cutoff_multiplier=cutoff_multiplier)
     u, v, w = _validate_velocity(lat, lon, eastward, northward, radial)
     fine_lat = np.linspace(-np.pi / 2, np.pi / 2, 2 * lmax + 2)
     fine_lon = lon[0] + np.arange(4 * lmax + 1) * (2 * np.pi / (4 * lmax + 1))
@@ -229,4 +254,5 @@ def filter_velocity_product(latitude, longitude, eastward, northward, radial, sc
     vector = horizontal[0, ..., None] * theta + horizontal[1, ..., None] * phi + vertical[..., None] * normal
     tensor = vector[..., :, None] * vector[..., None, :]
     return _filter_tensor(fine_lat, fine_lon, tensor, scale, 2 * lmax, kind, threads,
-                          output_grid=(lat, lon), output_lmax=lmax, kernel=kernel)
+                          output_grid=(lat, lon), output_lmax=lmax, kernel=kernel,
+                          cutoff_multiplier=cutoff_multiplier)

@@ -380,8 +380,6 @@ def noncompact_matched_fiber_table(angular_scale, *, kernel, cutoff_multiplier=N
     in each interval against direct convolution, using a peak-scaled absolute
     tolerance; it is an empirical error check, not a rigorous global bound.
     """
-    from scipy.interpolate import CubicSpline
-
     if not np.isfinite(tolerance) or tolerance <= 0:
         raise ValueError("tolerance must be positive and finite")
     reference_tolerance = min(tolerance / 20, 1e-8)
@@ -396,6 +394,16 @@ def noncompact_matched_fiber_table(angular_scale, *, kernel, cutoff_multiplier=N
               else min(2 * angular_scale * cutoff_multiplier, np.pi))
     if kernel == "heat" and cutoff == np.pi:
         return lambda mu: heat_fiber_moments(mu, 2 * angular_scale**2, tolerance=reference_tolerance)
+
+    try:
+        from scipy.interpolate import CubicSpline
+    except ModuleNotFoundError as error:
+        if error.name not in ("scipy", "scipy.interpolate"):
+            raise
+        raise ModuleNotFoundError(
+            "matched spherical Gaussian and truncated heat kernels require scipy; "
+            "install 'lossett[spatial]'"
+        ) from error
 
     support = min(2 * cutoff, np.pi)
     peak = max(float(peak_values[0, 0]), 1.)

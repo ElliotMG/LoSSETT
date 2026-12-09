@@ -194,3 +194,26 @@ def test_spherical_fft_les_manufactured_flow_converges():
                       / np.linalg.norm(reference[selected, :, 0]))
     assert errors[0] < 0.01
     assert errors[1] < errors[0] * 0.3
+
+
+@pytest.mark.parametrize("kernel", ["gaussian", "heat"])
+def test_spherical_fft_les_truncated_kernel_converges_to_harmonic(kernel):
+    from lossett.calc.harmonic_les_filter import calculate_les as harmonic_les
+
+    errors = []
+    for nlat in (17, 33):
+        lat = np.linspace(-np.pi / 2, np.pi / 2, nlat)
+        lon = np.arange(2 * nlat) * 2 * np.pi / (2 * nlat)
+        shape = (3, nlat, len(lon))
+        zeros = np.zeros(shape)
+        v = np.broadcast_to(10 * np.cos(lat)[None, :, None], shape)
+        args = (lat, lon, [99., 100., 101.], [-1., 0., 1.], None, 9.81, zeros, v, zeros, 0.55)
+        options = dict(coordinate_type="height", fluid="boussinesq", atmosphere="shallow",
+                       shallow_radius=100., kernel=kernel, cutoff_multiplier=2.)
+        actual, _ = calculate_les(*args, **options)
+        reference = harmonic_les(*args, lmax=4, **options)[0]
+        selected = np.abs(lat) < np.deg2rad(75)
+        errors.append(np.linalg.norm(actual[selected, :, 0] - reference[selected, :, 0])
+                      / np.linalg.norm(reference[selected, :, 0]))
+    assert errors[1] < errors[0]
+    assert errors[1] < 0.025
