@@ -39,6 +39,11 @@ the full test suite. For benchmark commands, see the
   The periodic Cartesian spectrum test's velocity, gradient and global mean
   energy are independently checked in
   [test_symbolic_cartesian_analytic.py](../tests/test_symbolic_cartesian_analytic.py).
+  A separate exact Fourier-triad calculation derives nonzero LES transfer,
+  nonlinear work and the divergence correction for a divergent periodic
+  field with an isotropic multiplier. It checks all three against numerical
+  filtering at three Gaussian widths; it does not validate an anelastic or
+  bounded-domain budget.
   The spherical local-spectrum test's manufactured degree-zero, one and two
   energies and their mutual orthogonality are independently checked with
   exact symbolic sphere integrals in

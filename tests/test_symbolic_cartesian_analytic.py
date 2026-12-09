@@ -3,6 +3,7 @@
 import numpy as np
 import sympy as sp
 
+from lossett.calc.cartesian_filter import filter_horizontal
 from tests.cartesian_spectral_reference import periodic_spectral_field
 
 
@@ -107,3 +108,78 @@ def test_periodic_spectral_field_gradient_and_energy():
     )
     np.testing.assert_allclose(np.mean(np.sum(numerical_velocity**2, axis=-1)),
                                float(exact_speed_squared), rtol=0, atol=2e-14)
+
+
+def test_spectral_work_divergence_correction_for_exact_triad():
+    """Derive nonzero transfer, nonlinear work and correction independently."""
+    x, y = sp.symbols("X Y", nonzero=True)
+    m = sp.symbols("m0:9", real=True)
+    sin_x = (x - 1/x)/(2*sp.I)
+    sin_y = (y - 1/y)/(2*sp.I)
+    sin_xy = (x*y - 1/(x*y))/(2*sp.I)
+    u = [sin_x + sin_y, sin_x + sin_xy]
+    coords = (x, y)
+
+    def filtered(expr):
+        terms = []
+        for term in sp.Add.make_args(sp.expand(expr)):
+            powers = term.as_powers_dict()
+            k, l = int(powers.get(x, 0)), int(powers.get(y, 0))
+            terms.append(term*m[k*k + l*l])
+        return sp.expand(sum(terms).subs(m[0], 1))
+
+    def derivative(expr, coordinate):
+        return sp.expand(sp.I*coordinate*sp.diff(expr, coordinate))
+
+    def average(expr):
+        terms = sp.Add.make_args(sp.expand(expr))
+        return sp.simplify(sum(term for term in terms
+                               if term.as_powers_dict().get(x, 0) == 0
+                               and term.as_powers_dict().get(y, 0) == 0))
+
+    mean = [filtered(value) for value in u]
+    grad = [[derivative(mean[i], coords[j]) for j in range(2)] for i in range(2)]
+    chi = sum(derivative(u[j], coords[j]) for j in range(2))
+    stress = [[filtered(u[i]*u[j]) - mean[i]*mean[j] for j in range(2)] for i in range(2)]
+    nonlinear = [sum(u[j]*derivative(u[i], coords[j]) for j in range(2)) for i in range(2)]
+    transfer = -average(sum(stress[i][j]*grad[i][j] for i in range(2) for j in range(2)))
+    work = average(sum(mean[i]*filtered(nonlinear[i]) for i in range(2)))
+    correction = average(
+        sum(value**2 for value in mean)*sum(grad[j][j] for j in range(2))/2
+        - sum(mean[i]*filtered(u[i]*chi) for i in range(2))
+    )
+    expected = (m[1]**2*m[2]/4 - m[1]**2/2 + m[2]**2/4,
+                m[2]**2/4, m[1]**2*(2 - m[2])/4)
+    assert all(sp.expand(actual - reference) == 0
+               for actual, reference in zip((transfer, work, correction), expected))
+    assert sp.expand(work - correction - transfer) == 0
+
+    n = 24
+    xx, yy = np.meshgrid(2*np.pi*np.arange(n)/n, 2*np.pi*np.arange(n)/n, indexing="ij")
+    velocity = np.stack((np.sin(xx) + np.sin(yy), np.sin(xx) + np.sin(xx + yy)), axis=-1)
+    gradient = np.empty((n, n, 2, 2))
+    gradient[..., 0, 0], gradient[..., 0, 1] = np.cos(xx), np.cos(yy)
+    gradient[..., 1, 0] = np.cos(xx) + np.cos(xx + yy)
+    gradient[..., 1, 1] = np.cos(xx + yy)
+    wavenumber = np.fft.fftfreq(n, d=1/n)
+    kx, ky = np.meshgrid(wavenumber, wavenumber, indexing="ij")
+    for kappa in (0.8, 1.7, 3.):
+        response = np.exp(-(kx*kx + ky*ky)/(2*kappa**2))
+        kernel = np.fft.ifft2(response).real
+        mean_u = filter_horizontal(velocity, kernel)
+        mean_grad = filter_horizontal(gradient, kernel)
+        tau = filter_horizontal(velocity[..., :, None]*velocity[..., None, :], kernel)
+        tau -= mean_u[..., :, None]*mean_u[..., None, :]
+        pi = -np.einsum("...ij,...ij->...", tau, mean_grad).mean()
+        advective = np.einsum("...ij,...j->...i", gradient, velocity)
+        nonlinear_work = np.sum(mean_u*filter_horizontal(advective, kernel), axis=-1).mean()
+        div = np.trace(gradient, axis1=-2, axis2=-1)
+        div_mean = np.trace(mean_grad, axis1=-2, axis2=-1)
+        correction_value = (np.sum(mean_u**2, axis=-1)*div_mean/2
+                            - np.sum(mean_u*filter_horizontal(velocity*div[..., None], kernel),
+                                     axis=-1)).mean()
+        reference = [float(value.subs({m[1]: np.exp(-1/(2*kappa**2)),
+                                       m[2]: np.exp(-1/kappa**2)})) for value in expected]
+        assert abs(reference[2]) > 1e-3
+        np.testing.assert_allclose((pi, nonlinear_work, correction_value), reference,
+                                   rtol=0, atol=1e-14)
