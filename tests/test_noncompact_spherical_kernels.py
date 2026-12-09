@@ -1,11 +1,33 @@
 import numpy as np
 import pytest
 from scipy.integrate import quad
+from scipy.special import eval_jacobi
 
 from lossett.calc.harmonic_vector_filter import _gaussian_scalar_multipliers
 from lossett.filtering.group_kernels import (
-    heat_fiber_moments, noncompact_les_fiber_moments, noncompact_matched_scalar,
+    _heat_scalar_density, heat_fiber_moments, noncompact_les_fiber_moments, noncompact_matched_fiber_moments,
+    noncompact_matched_scalar,
 )
+
+
+@pytest.mark.parametrize("scale", [0.001, 0.02, 0.2, 0.4, 1.])
+def test_heat_scalar_density_matches_independent_group_fiber_quadrature(scale):
+    mu = np.cos(np.array([0., scale, 2 * scale, min(6 * scale, np.pi), np.pi]))
+    expected = heat_fiber_moments(mu, scale**2)[0]
+    actual = _heat_scalar_density(mu, scale**2)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-13 * expected[0])
+
+
+def _spectral_fiber_reference(mu, coefficients):
+    degree = len(coefficients) - 1
+    half = (1 + mu) / 2
+    expected = [np.polynomial.legendre.legval(mu, coefficients)]
+    for spin in (1, 2):
+        orders = np.arange(degree + 1 - spin)
+        expected.append(half**spin * np.array([
+            coefficients[spin:] @ eval_jacobi(orders, 0, 2 * spin, x) for x in mu
+        ]))
+    return expected
 
 
 @pytest.mark.parametrize("kernel", ["gaussian", "heat"])
@@ -163,3 +185,63 @@ def test_matched_truncated_gaussian_overlaps_at_antipode():
     actual = noncompact_matched_scalar(mu, scale, kernel="gaussian", cutoff_multiplier=cutoff)
     np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-8)
     assert actual[-1] > 0
+
+
+@pytest.mark.parametrize("cutoff", [None, 2.])
+def test_matched_gaussian_fiber_moments_match_spectral_reference(cutoff):
+    scale, degree = 0.2, 4096
+    angles = [0.3, 0.8, 1.55, 2., np.pi]
+    if cutoff is None:
+        angles.insert(0, 0.)
+    mu = np.cos(angles)
+    response = _gaussian_scalar_multipliers(scale, degree, cutoff_multiplier=cutoff)
+    coefficients = (2 * np.arange(degree + 1) + 1) * response**2 / (4 * np.pi)
+    expected = _spectral_fiber_reference(mu, coefficients)
+    actual = noncompact_matched_fiber_moments(mu, scale, kernel="gaussian",
+                                              cutoff_multiplier=cutoff)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=3e-8)
+
+
+def test_matched_full_heat_fiber_moments_use_exact_semigroup():
+    mu = np.linspace(-1., 1., 9)
+    actual = noncompact_matched_fiber_moments(mu, 0.4, kernel="heat")
+    expected = heat_fiber_moments(mu, 2 * 0.4**2)
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-13)
+
+
+def test_matched_truncated_heat_fiber_moments_match_spectral_reference():
+    scale, cutoff, degree = 0.2, 2., 1024
+    nodes, weights = np.polynomial.legendre.leggauss(1200)
+    theta = scale * cutoff * (nodes + 1)
+    profile = heat_fiber_moments(np.cos(theta), scale**2)[0]
+    response = (weights * np.sin(theta) * profile) @ np.polynomial.legendre.legvander(
+        np.cos(theta), degree,
+    )
+    response /= response[0]
+    coefficients = (2 * np.arange(degree + 1) + 1) * response**2 / (4 * np.pi)
+    mu = np.cos(np.array([0.4, 1.3, 1.6, 2.]))
+    expected = _spectral_fiber_reference(mu, coefficients)
+    actual = noncompact_matched_fiber_moments(mu, scale, kernel="heat", cutoff_multiplier=cutoff)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=3e-8)
+
+
+def test_matched_gaussian_fiber_moments_near_antipode():
+    scale, degree = 0.7, 512
+    mu = np.array([-1., -1 + 1e-8, -1 + 1e-4])
+    response = _gaussian_scalar_multipliers(scale, degree)
+    coefficients = (2 * np.arange(degree + 1) + 1) * response**2 / (4 * np.pi)
+    expected = _spectral_fiber_reference(mu, coefficients)
+    actual = noncompact_matched_fiber_moments(mu, scale, kernel="gaussian")
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12)
+    assert actual[1][0] == actual[2][0] == 0.
+
+
+def test_matched_truncated_gaussian_fiber_moments_overlap_at_antipode():
+    scale, cutoff, degree = 0.4, 2.5, 4096
+    mu = np.array([-1., -0.999, -0.5, 0.2])
+    response = _gaussian_scalar_multipliers(scale, degree, cutoff_multiplier=cutoff)
+    coefficients = (2 * np.arange(degree + 1) + 1) * response**2 / (4 * np.pi)
+    expected = _spectral_fiber_reference(mu, coefficients)
+    actual = noncompact_matched_fiber_moments(mu, scale, kernel="gaussian",
+                                              cutoff_multiplier=cutoff)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=3e-8)

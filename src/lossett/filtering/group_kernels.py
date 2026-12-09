@@ -85,6 +85,16 @@ def heat_fiber_moments(mu, time, *, tolerance=1e-10, max_angles=32768):
     return tuple(component.reshape(original_shape) for component in result)
 
 
+def _heat_scalar_density(mu, time, *, tolerance=1e-10):
+    """Scalar heat density using a converged Legendre series when practical."""
+    degree = int(np.ceil(np.sqrt(-np.log(1e-16) / time))) + 4
+    if degree > 2048:
+        return heat_fiber_moments(mu, time, tolerance=tolerance)[0]
+    orders = np.arange(degree + 1)
+    coefficients = (2 * orders + 1) * np.exp(-time * orders * (orders + 1)) / (4 * np.pi)
+    return np.polynomial.legendre.legval(mu, coefficients)
+
+
 def noncompact_les_fiber_moments(mu, angular_scale, *, kernel, cutoff_multiplier=None,
                                  tolerance=1e-10, max_nodes=1024):
     """Return H fiber moments for a Gaussian or heat endpoint profile.
@@ -247,7 +257,7 @@ def noncompact_matched_scalar(mu, angular_scale, *, kernel, cutoff_multiplier=No
         mass = _heat_cutoff_normalization(time, np.cos(cutoff), tolerance, max_nodes)
 
         def profile(angle):
-            return heat_fiber_moments(np.cos(angle), time, tolerance=tolerance)[0] / mass
+            return _heat_scalar_density(np.cos(angle), time, tolerance=tolerance) / mass
 
     def evaluate(theta, nodes, weights):
         lower, upper = max(0., theta - cutoff), cutoff
@@ -296,6 +306,66 @@ def noncompact_matched_scalar(mu, angular_scale, *, kernel, cutoff_multiplier=No
         previous = current
         count *= 2
     raise ValueError("matched spherical convolution did not converge; increase max_nodes")
+
+
+def noncompact_matched_fiber_moments(mu, angular_scale, *, kernel, cutoff_multiplier=None,
+                                     tolerance=1e-8, max_nodes=256):
+    """Matched G fiber moments by direct quadrature, for validation and small arrays.
+
+    Convergence uses an absolute tolerance scaled by the peak scalar density
+    (with a floor of one), not relative accuracy at each endpoint.
+    """
+    mu = np.asarray(mu, dtype=float)
+    options = dict(kernel=kernel, cutoff_multiplier=cutoff_multiplier,
+                   tolerance=tolerance / 10, max_nodes=max_nodes)
+    scalar = noncompact_matched_scalar(mu, angular_scale, **options)
+    cutoff = (np.pi if cutoff_multiplier is None
+              else min(2 * angular_scale * cutoff_multiplier, np.pi))
+    if kernel == "heat" and cutoff == np.pi:
+        return heat_fiber_moments(mu, 2 * angular_scale**2, tolerance=tolerance / 10)
+
+    support = min(2 * cutoff, np.pi)
+    flat = mu.ravel()
+    result = np.zeros((3, flat.size))
+    result[0] = scalar.ravel()
+    active = np.flatnonzero((flat > -1) & (flat >= np.cos(support)))
+    if not active.size:
+        return tuple(component.reshape(mu.shape) for component in result)
+
+    x = flat[active]
+    theta = np.arccos(x)
+    split = np.maximum(theta, min(16 * angular_scale, support))
+    previous = None
+    count = 32
+    peak = float(noncompact_matched_scalar(np.array([1.]), angular_scale, **options)[0])
+    while count <= max_nodes:
+        nodes, weights = np.polynomial.legendre.leggauss(count)
+        nodes, weights = (nodes + 1) / 2, weights / 2
+        integral = np.zeros_like(x)
+        weighted = np.zeros_like(x)
+        for start, end in ((theta, split), (split, np.full_like(x, support))):
+            width = np.maximum(end - start, 0)
+            nonempty = np.flatnonzero(width > 0)
+            if not nonempty.size:
+                continue
+            sample = (start[nonempty, None]
+                      + width[nonempty, None] * np.sin(np.pi * nodes / 2)**2)
+            jacobian = width[nonempty, None] * np.pi / 2 * np.sin(np.pi * nodes)
+            g = noncompact_matched_scalar(np.cos(sample), angular_scale, **options)
+            values = g * np.sin(sample) * jacobian
+            integral[nonempty] += values @ weights
+            moment = 4 * np.cos(sample / 2)**2 - (1 + x[nonempty, None])
+            weighted[nonempty] += (values * moment) @ weights
+        denominator = 1 + x
+        h = result[0, active] - integral / denominator
+        k = h - 3 * weighted / denominator**2
+        current = np.stack((h, k))
+        if previous is not None and np.max(np.abs(current - previous)) <= tolerance * max(peak, 1.):
+            result[1:, active] = current
+            return tuple(component.reshape(mu.shape) for component in result)
+        previous = current
+        count *= 2
+    raise ValueError("matched spherical fiber moments did not converge; increase max_nodes")
 
 
 def mollifier_les_fiber_moments(mu, angular_scale, *, tolerance=1e-9, max_nodes=1024):
