@@ -139,6 +139,7 @@ reference_pressure = 150
 reference_radius = 6384608.410513142
 gravity = 9.80665
 transfer_type = "both"
+kernel = "mollifier"
 support_radii = [2000000, 4000000]
 ```
 

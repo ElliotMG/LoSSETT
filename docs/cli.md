@@ -4,6 +4,7 @@ The unified interface is under development. The implemented paths are
 the global spherical-harmonic, spherical longitude-FFT, spherical pairwise and
 periodic Cartesian FFT backends, with geometric vertical velocity,
 endpoint increments, a standard mollifier H and matched G = H * H by default.
+The kernel must be selected explicitly.
 All four backends also support the same kernel for G and H. The
 interface accepts planned choices for other backends, kernels, boundaries,
 surface-intersection handling, horizontal-derivative-only diagnostics, pressure velocity,
@@ -23,7 +24,7 @@ python -m lossett.cli \
   --geometry spherical --fluid boussinesq \
   --vertical-coordinate-type z --vertical-coordinate height \
   --levels 1000 2000 --vertical-velocity-type w \
-  --times 0 --transfer-type both --support-radii 100000 200000
+  --times 0 --transfer-type both --kernel mollifier --support-radii 100000 200000
 ```
 
 The output directory must already exist. The command creates `transfer.nc`
@@ -116,6 +117,7 @@ levels = [1000, 2000]
 vertical_velocity_type = "w"
 times = [0]
 transfer_type = "both"
+kernel = "mollifier"
 support_radii = [100000, 200000]
 compute_decomposition = true
 ```
@@ -184,7 +186,7 @@ not the older harmonic-specific CLI.
 | `--transfer-type` | Required | `increment`, `les`, or `both`. |
 | `--compute-decomposition`, `--no-compute-decomposition` | Off | Include or omit the four components along with the total. |
 | `--output-dtype` | `float32` | Transfer storage type, `float32` or `float64`; computation remains float64. |
-| `--kernel` | `mollifier` | `mollifier`, or planned `heat` or `gaussian`. |
+| `--kernel` | Required | `mollifier`, or planned `heat` or `gaussian`. |
 | `--kernel-relationship` | `matched` | `matched` means G = H * H; `same` means G = H. |
 | `--increment-position` | `endpoint` | `endpoint` or planned `midpoint`. |
 | `--support-radii` | Required unless representative lengths supplied | One or more distinct nominal support radii in metres. |

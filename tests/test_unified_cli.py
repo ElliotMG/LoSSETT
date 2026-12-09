@@ -33,7 +33,8 @@ def _arguments(path, output):
             "--fluid", "boussinesq", "--vertical-coordinate-type", "z",
             "--vertical-coordinate", "z", "--levels", "2", "--vertical-velocity-type", "w",
             "--x-coordinate", "lat", "--y-coordinate", "lon", "--times", "1",
-            "--transfer-type", "both", "--support-radii", "80", "--base-radius", "100", "--lmax", "2"]
+            "--transfer-type", "both", "--kernel", "mollifier", "--support-radii", "80",
+            "--base-radius", "100", "--lmax", "2"]
 
 
 def test_unified_cli_calculates_selected_level_and_records_provenance(tmp_path):
@@ -425,11 +426,35 @@ y_coordinate = "lon"
 levels = [2]
 times = [1]
 transfer_type = "both"
+kernel = "mollifier"
 support_radii = [80]
 base_radius = 100
 lmax = 2
 compute_decomposition = true
 """
+
+
+@pytest.mark.parametrize("source", ["cli", "toml"])
+def test_kernel_choice_is_required(source, tmp_path, capsys):
+    if source == "cli":
+        args = [value for value in _arguments(tmp_path / "input.nc", tmp_path)
+                if value not in ("--kernel", "mollifier")]
+    else:
+        config = tmp_path / "run.toml"
+        config.write_text(_config(tmp_path / "input.nc", tmp_path).replace('kernel = "mollifier"\n', ""))
+        args = ["--config", str(config)]
+    with pytest.raises(SystemExit):
+        _parse_arguments(args)
+    assert "--kernel" in capsys.readouterr().err
+
+
+def test_cli_kernel_can_complete_or_override_toml_configuration(tmp_path):
+    config = tmp_path / "run.toml"
+    contents = _config(tmp_path / "input.nc", tmp_path)
+    config.write_text(contents.replace('kernel = "mollifier"\n', ""))
+    assert _parse_arguments(["--config", str(config), "--kernel", "gaussian"]).kernel == "gaussian"
+    config.write_text(contents.replace('kernel = "mollifier"', 'kernel = "heat"'))
+    assert _parse_arguments(["--config", str(config), "--kernel", "mollifier"]).kernel == "mollifier"
 
 
 def test_toml_configuration_cli_overrides_and_resolved_metadata(tmp_path):

@@ -56,7 +56,7 @@ def _parser():
     parser.add_argument("--transfer-type", choices=("increment", "les", "both"), required=True)
     parser.add_argument("--compute-decomposition", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--output-dtype", choices=("float32", "float64"), default="float32")
-    parser.add_argument("--kernel", choices=("mollifier", "heat", "gaussian"), default="mollifier")
+    parser.add_argument("--kernel", choices=("mollifier", "heat", "gaussian"), required=True)
     parser.add_argument("--kernel-relationship", choices=("matched", "same"), default="matched")
     parser.add_argument("--increment-position", choices=("endpoint", "midpoint"), default="endpoint")
     scales = parser.add_mutually_exclusive_group(required=True)

@@ -37,7 +37,7 @@ def _args(source, output):
         "--fluid", "boussinesq", "--vertical-coordinate-type", "z", "--vertical-coordinate", "height",
         "--levels", "0", "--vertical-velocity-type", "w", "--times", "0",
         "--x-coordinate", "grid_x", "--y-coordinate", "grid_y", "--transfer-type", "both",
-        "--support-radii", "4", "--compute-decomposition", "--output-dtype", "float64",
+        "--kernel", "mollifier", "--support-radii", "4", "--compute-decomposition", "--output-dtype", "float64",
     ]
 
 

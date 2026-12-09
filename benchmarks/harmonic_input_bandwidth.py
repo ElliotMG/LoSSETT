@@ -101,7 +101,8 @@ def main():
             "--levels", "200", "--vertical-velocity-type", "w", "--times", "0",
             "--density-variable", "reference_density", "--reference-pressure", "150",
             "--reference-radius", str(field.attrs["reference_radius_m"]), "--gravity", "9.80665",
-            "--transfer-type", "both", "--support-radii", *(str(x * 1000) for x in args.support_km),
+            "--transfer-type", "both", "--kernel", "mollifier",
+            "--support-radii", *(str(x * 1000) for x in args.support_km),
             "--lmax", str(args.lmax), "--threads", str(args.threads),
             "--compute-decomposition", "--output-dtype", "float64",
         ]
