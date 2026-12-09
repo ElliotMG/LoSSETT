@@ -1,6 +1,7 @@
 """Central SO(3) kernels and their endpoint fiber moments."""
 
 from functools import lru_cache, partial
+from importlib.util import find_spec
 
 import numpy as np
 
@@ -85,6 +86,14 @@ def heat_fiber_moments(mu, time, *, tolerance=1e-10, max_angles=32768):
     return tuple(component.reshape(original_shape) for component in result)
 
 
+@lru_cache(maxsize=1)
+def _heat_series_evaluator():
+    if find_spec("numba") is None:
+        return np.polynomial.legendre.legval
+    from lossett.filtering._heat_numba import legendre_series
+    return legendre_series
+
+
 def _heat_scalar_density(mu, time, *, tolerance=1e-10):
     """Scalar heat density using a converged Legendre series when practical."""
     degree = int(np.ceil(np.sqrt(-np.log(1e-16) / time))) + 4
@@ -92,7 +101,8 @@ def _heat_scalar_density(mu, time, *, tolerance=1e-10):
         return heat_fiber_moments(mu, time, tolerance=tolerance)[0]
     orders = np.arange(degree + 1)
     coefficients = (2 * orders + 1) * np.exp(-time * orders * (orders + 1)) / (4 * np.pi)
-    return np.polynomial.legendre.legval(mu, coefficients)
+    values = np.asarray(mu, dtype=float)
+    return _heat_series_evaluator()(np.ascontiguousarray(values.ravel()), coefficients).reshape(values.shape)
 
 
 def noncompact_les_fiber_moments(mu, angular_scale, *, kernel, cutoff_multiplier=None,

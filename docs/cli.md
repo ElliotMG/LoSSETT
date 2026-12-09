@@ -15,7 +15,9 @@ For a complete real-data example, see the [ERA5 tutorial](era5-tutorial.md).
 Install the harmonic dependency with `pip install 'lossett[harmonic]'`, or
 the pairwise dependency with `pip install 'lossett[acceleration]'`. Matched
 spherical spatial Gaussian and truncated heat kernels also require
-`pip install 'lossett[spatial]'` (SciPy). The
+`pip install 'lossett[spatial]'` (SciPy). When Numba is installed through the
+acceleration extra, truncated-heat matched table construction also uses it;
+without Numba the same calculation uses NumPy and can take longer. The
 installed `lossett` command is equivalent to `python -m lossett.cli`. For
 example, with a height-coordinate Boussinesq input:
 

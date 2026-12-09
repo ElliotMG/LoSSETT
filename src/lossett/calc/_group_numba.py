@@ -137,6 +137,24 @@ def accumulate_fused(x, u, directions, velocity, grad, gradw, weights, g, h, k, 
             -0.25 * iso, -0.25 * mixed, sh, sv, fn, fm)
 
 
+@njit(inline="always")
+def _transport_scalar(v, y, x):
+    cosine = min(1., max(-1., y[0] * x[0] + y[1] * x[1] + y[2] * x[2]))
+    # Avoid cancellation in 1 + cosine for nearly antipodal directions.
+    if cosine < -0.5:
+        return _transport(v[0], v[1], v[2], y[0], y[1], y[2], x[0], x[1], x[2])
+    a0 = y[1] * x[2] - y[2] * x[1]
+    a1 = y[2] * x[0] - y[0] * x[2]
+    a2 = y[0] * x[1] - y[1] * x[0]
+    b0 = a1 * v[2] - a2 * v[1]
+    b1 = a2 * v[0] - a0 * v[2]
+    b2 = a0 * v[1] - a1 * v[0]
+    factor = 1. / (1. + cosine)
+    return (v[0] + b0 + (a1 * b2 - a2 * b1) * factor,
+            v[1] + b1 + (a2 * b0 - a0 * b2) * factor,
+            v[2] + b2 + (a0 * b1 - a1 * b0) * factor)
+
+
 @njit(cache=True)
 def filter_velocity_tensor(x, directions, velocity, weights, g, h, k, indices):
     vector = np.zeros(3)
@@ -145,10 +163,10 @@ def filter_velocity_tensor(x, directions, velocity, weights, g, h, k, indices):
     for j in range(len(indices)):
         target = indices[j]
         y, v = directions[target], velocity[target]
-        transported = np.array(_transport(v[0], v[1], v[2], y[0], y[1], y[2], x[0], x[1], x[2]))
-        vr = np.dot(transported, x)
-        vh = transported - vr * x
-        hh = np.dot(vh, vh)
+        transported = _transport_scalar(v, y, x)
+        vr = transported[0] * x[0] + transported[1] * x[1] + transported[2] * x[2]
+        vh = (transported[0] - vr * x[0], transported[1] - vr * x[1], transported[2] - vr * x[2])
+        hh = vh[0]**2 + vh[1]**2 + vh[2]**2
         gj, hj, kj = g[j], h[j], k[j]
         weight = weights[target]
         mass += weight * gj
@@ -171,11 +189,10 @@ def filter_velocity_only(x, directions, velocity, weights, g, h, indices):
     for j in range(len(indices)):
         target = indices[j]
         y, v = directions[target], velocity[target]
-        transported = np.array(_transport(v[0], v[1], v[2], y[0], y[1], y[2], x[0], x[1], x[2]))
-        vr = np.dot(transported, x)
-        vh = transported - vr * x
+        transported = _transport_scalar(v, y, x)
+        vr = transported[0] * x[0] + transported[1] * x[1] + transported[2] * x[2]
         weight = weights[target]
         mass += weight * g[j]
         for a in range(3):
-            vector[a] += weight * (h[j] * vh[a] + g[j] * vr * x[a])
+            vector[a] += weight * (h[j] * (transported[a] - vr * x[a]) + g[j] * vr * x[a])
     return vector, mass

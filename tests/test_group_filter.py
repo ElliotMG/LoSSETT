@@ -56,6 +56,31 @@ def test_numba_pairwise_les_filters_match_reference(origin):
     np.testing.assert_allclose(vector_mass, mass, rtol=1e-12, atol=1e-12)
 
 
+@pytest.mark.parametrize("angle", [
+    0., 1e-8, np.arccos(-0.499), np.arccos(-0.501), np.pi - 0.1,
+    np.pi - 1.5e-3, np.pi - 1e-3, np.pi - 1e-8, np.pi,
+])
+def test_numba_les_filters_match_reference_at_transport_endpoints(angle):
+    pytest.importorskip("numba")
+    from lossett.calc._group_numba import filter_velocity_only, filter_velocity_tensor
+
+    origin = np.array([0., 0., 1.])
+    points = np.array([[np.sin(angle), 0., np.cos(angle)]])
+    velocity = np.array([[2., -3., 4.]])
+    weights = np.array([0.7])
+    moments = tuple(np.array([value]) for value in (0.8, 0.6, 0.3))
+    tensor = np.einsum("ni,nj->nij", velocity, velocity)
+    expected = _group_filter_samples(origin, points, velocity, tensor, weights, *moments)
+    indices = np.array([0])
+    filtered, product, mass = filter_velocity_tensor(origin, points, velocity, weights, *moments, indices)
+    vector_only, vector_mass = filter_velocity_only(origin, points, velocity, weights, *moments[:2], indices)
+    np.testing.assert_allclose(filtered, expected["vector"], rtol=2e-12, atol=2e-12)
+    np.testing.assert_allclose(product, expected["tensor"], rtol=2e-12, atol=2e-12)
+    np.testing.assert_allclose(mass, expected["kernel_mass"], rtol=0, atol=1e-15)
+    np.testing.assert_allclose(vector_only, filtered, rtol=2e-12, atol=2e-12)
+    np.testing.assert_allclose(vector_mass, mass, rtol=0, atol=1e-15)
+
+
 def test_spherical_les_parts_are_rotationally_invariant_and_sum_to_transfer():
     rng = np.random.default_rng(814)
     raw = rng.normal(size=(6, 3, 3))

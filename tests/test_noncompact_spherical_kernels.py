@@ -29,6 +29,33 @@ def test_heat_scalar_density_matches_independent_group_fiber_quadrature(scale):
     np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-13 * expected[0])
 
 
+def test_heat_scalar_density_without_optional_acceleration(monkeypatch):
+    from lossett.filtering import group_kernels
+
+    group_kernels._heat_series_evaluator.cache_clear()
+    try:
+        monkeypatch.setattr(group_kernels, "find_spec", lambda name: None)
+        assert group_kernels._heat_series_evaluator() is np.polynomial.legendre.legval
+        mu = np.cos(np.array([[0., 0.1, 0.4], [0.8, 1.2, 1.6]]))
+        expected = heat_fiber_moments(mu, 0.2**2)[0]
+        np.testing.assert_allclose(_heat_scalar_density(mu, 0.2**2), expected, atol=2e-13 * expected[0, 0])
+    finally:
+        group_kernels._heat_series_evaluator.cache_clear()
+
+
+def test_accelerated_heat_series_preserves_shapes_and_numpy_values():
+    pytest.importorskip("numba")
+    from lossett.filtering._heat_numba import legendre_series
+
+    degree = 198
+    orders = np.arange(degree + 1)
+    coefficients = (2 * orders + 1) * np.exp(-0.031**2 * orders * (orders + 1)) / (4 * np.pi)
+    for mu in (np.array(1.), np.cos(np.linspace(0, 0.3, 33))[::2], np.empty((0, 3))):
+        actual = legendre_series(np.ascontiguousarray(mu.ravel()), coefficients).reshape(mu.shape)
+        expected = np.polynomial.legendre.legval(mu, coefficients)
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-13)
+
+
 def _spectral_fiber_reference(mu, coefficients):
     degree = len(coefficients) - 1
     half = (1 + mu) / 2
