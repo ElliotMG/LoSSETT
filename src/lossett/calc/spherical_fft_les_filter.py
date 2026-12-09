@@ -4,6 +4,7 @@ import numpy as np
 
 from lossett.calc.spherical_fft_kernels import PAIRS, build_kernels
 from lossett.calc.spherical_les_reconstruction import reconstruct_les
+from lossett.filtering.group_kernels import spherical_spatial_fiber_kernel
 
 
 def prepare_les_fields(latitude, longitude, velocity, weights):
@@ -67,15 +68,22 @@ def evaluate_les_row(fields, row, target_rows, kernels):
 
 def calculate_les(latitude, longitude, radii, coordinate, density, gravity,
                   eastward, northward, radial, scale, *, coordinate_type, fluid,
-                  atmosphere, shallow_radius=None, quadrature_tolerance=0.01):
-    """Calculate spherical LES transfer and unnormalized H-kernel mass."""
+                  atmosphere, shallow_radius=None, quadrature_tolerance=0.01,
+                  kernel="mollifier", cutoff_multiplier=None, full_support=False):
+    """Calculate spherical LES transfer and unnormalized H-kernel mass.
+
+    Gaussian and heat kernels require either ``full_support=True`` or a
+    ``cutoff_multiplier`` of H's effective radius.
+    """
     from lossett.calc.compute_group_increments import _solid_angles
     from lossett.calc.group_increments import latlon_shell_fields
     from lossett.calc.spherical_vertical_reference import validate_vertical_reference
 
     lat, lon = np.asarray(latitude, dtype=float), np.asarray(longitude, dtype=float)
-    if not np.isfinite(scale) or not 0 < 2 * scale < np.pi:
+    if kernel == "mollifier" and (not np.isfinite(scale) or not 0 < 2 * scale < np.pi):
         raise ValueError("mollifier H support angle must be between zero and pi")
+    spherical_spatial_fiber_kernel(scale, kernel=kernel, filter_kind="les",
+                                   cutoff_multiplier=cutoff_multiplier, full_support=full_support)
     if not np.isfinite(quadrature_tolerance) or quadrature_tolerance <= 0:
         raise ValueError("quadrature tolerance must be positive and finite")
     _, _, metric_radii, _ = validate_vertical_reference(
@@ -95,7 +103,9 @@ def calculate_les(latitude, longitude, radii, coordinate, density, gravity,
     tensors = np.empty((len(lat), len(lon), 3, 3))
     masses = np.empty((len(lat), len(lon)))
     for row in range(len(lat)):
-        targets, kernels = build_kernels(lat, len(lon), row, scale, filter_kind="les")
+        targets, kernels = build_kernels(lat, len(lon), row, scale, filter_kind="les",
+                                         kernel=kernel, cutoff_multiplier=cutoff_multiplier,
+                                         full_support=full_support)
         for level, field in enumerate(fields):
             vector, tensor, mass = evaluate_les_row(field, row, targets, kernels)
             vectors[level, row] = vector

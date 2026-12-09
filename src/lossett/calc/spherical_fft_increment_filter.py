@@ -7,6 +7,7 @@ from lossett.calc.group_increments import (
     reconstruct_group_vertical,
     reconstruct_group_vertical_decomposition,
 )
+from lossett.filtering.group_kernels import spherical_spatial_fiber_kernel
 
 
 def prepare_split_fields(latitude, longitude, velocity, grad, gradw, weights, radius, *, atmosphere="deep"):
@@ -99,8 +100,13 @@ def evaluate_row(fields, row, target_rows, kernels):
 def calculate_increment(latitude, longitude, radii, coordinate, density, gravity,
                         eastward, northward, radial, scale, *, coordinate_type, fluid,
                         atmosphere, shallow_radius=None, quadrature_tolerance=0.01,
-                        kernel_relationship="matched"):
-    """Calculate spherical increment transfer and unnormalized G-kernel mass."""
+                        kernel_relationship="matched", kernel="mollifier",
+                        cutoff_multiplier=None, full_support=False):
+    """Calculate spherical increment transfer and unnormalized G-kernel mass.
+
+    Gaussian and heat kernels require either ``full_support=True`` or a
+    ``cutoff_multiplier`` of H's effective radius.
+    """
     from lossett.calc.compute_group_increments import _solid_angles
     from lossett.calc.group_increments import latlon_shell_fields
     from lossett.calc.spherical_vertical_reference import validate_vertical_reference
@@ -109,8 +115,10 @@ def calculate_increment(latitude, longitude, radii, coordinate, density, gravity
     if kernel_relationship not in ("matched", "same"):
         raise ValueError("kernel relationship must be 'matched' or 'same'")
     support = 4 if kernel_relationship == "matched" else 2
-    if not np.isfinite(scale) or not 0 < support * scale < np.pi:
+    if kernel == "mollifier" and (not np.isfinite(scale) or not 0 < support * scale < np.pi):
         raise ValueError("mollifier G support angle must be between zero and pi")
+    spherical_spatial_fiber_kernel(scale, kernel=kernel, filter_kind="les",
+                                   cutoff_multiplier=cutoff_multiplier, full_support=full_support)
     if not np.isfinite(quadrature_tolerance) or quadrature_tolerance <= 0:
         raise ValueError("quadrature tolerance must be positive and finite")
     _, _, metric_radii, _ = validate_vertical_reference(
@@ -137,7 +145,8 @@ def calculate_increment(latitude, longitude, radii, coordinate, density, gravity
                    reference_density=density, gravity=gravity)
     for row in range(len(lat)):
         targets, kernels = build_kernels(
-            lat, len(lon), row, scale, filter_kind="increment" if kernel_relationship == "matched" else "les"
+            lat, len(lon), row, scale, filter_kind="increment" if kernel_relationship == "matched" else "les",
+            kernel=kernel, cutoff_multiplier=cutoff_multiplier, full_support=full_support,
         )
         increments = [evaluate_row(field, row, targets, kernels) for field in fields]
         masses[row] = increments[1][0][:, 6]

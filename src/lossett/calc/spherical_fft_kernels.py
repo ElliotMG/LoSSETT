@@ -2,7 +2,7 @@
 import numpy as np
 
 from lossett.calc.group_increments import _transport
-from lossett.filtering.group_kernels import mollifier_fiber_moments, mollifier_les_fiber_moments
+from lossett.filtering.group_kernels import spherical_spatial_fiber_kernel
 
 
 PAIRS = ((0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2))
@@ -51,14 +51,13 @@ def prepare_fields(lat, lon, velocity, grad, gradw, weights, radius, *, atmosphe
             "spectra": spectra, "radius": radius, "curvature": curvature}
 
 
-def build_kernels(lat, nlon, row, scale, *, filter_kind="increment"):
-    if filter_kind == "increment":
-        support, moment_function = 4, mollifier_fiber_moments
-    elif filter_kind == "les":
-        support, moment_function = 2, mollifier_les_fiber_moments
-    else:
-        raise ValueError(f"unknown filter_kind: {filter_kind}")
-    target_rows = np.flatnonzero(np.abs(lat - lat[row]) <= min(support * scale, np.pi) + 1e-14)
+def build_kernels(lat, nlon, row, scale, *, filter_kind="increment", kernel="mollifier",
+                  cutoff_multiplier=None, full_support=False):
+    support, moment_function = spherical_spatial_fiber_kernel(
+        scale, kernel=kernel, filter_kind=filter_kind,
+        cutoff_multiplier=cutoff_multiplier, full_support=full_support,
+    )
+    target_rows = np.flatnonzero(np.abs(lat - lat[row]) <= support + 1e-14)
     target_lat = lat[target_rows]
     delta = 2 * np.pi * np.arange(nlon) / nlon
     c, s = np.cos(delta), np.sin(delta)
@@ -67,7 +66,7 @@ def build_kernels(lat, nlon, row, scale, *, filter_kind="increment"):
                   np.broadcast_to(np.sin(target_lat)[:, None], (len(target_rows), nlon))), axis=-1)
     x = np.array([np.cos(lat[row]), 0., np.sin(lat[row])])
     mu = np.clip(np.sum(y * x, axis=-1), -1, 1)
-    g, h, k = moment_function(mu, scale)
+    g, h, k = moment_function(mu)
     matrix = np.empty((len(target_rows), nlon, 3, 3))
     for a in range(3):
         transported = _transport(np.eye(3)[a], x, y)

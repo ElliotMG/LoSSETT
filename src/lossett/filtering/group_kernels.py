@@ -1,6 +1,6 @@
 """Central SO(3) kernels and their endpoint fiber moments."""
 
-from functools import lru_cache
+from functools import lru_cache, partial
 
 import numpy as np
 
@@ -316,9 +316,13 @@ def noncompact_matched_fiber_moments(mu, angular_scale, *, kernel, cutoff_multip
     (with a floor of one), not relative accuracy at each endpoint.
     """
     mu = np.asarray(mu, dtype=float)
-    options = dict(kernel=kernel, cutoff_multiplier=cutoff_multiplier,
-                   tolerance=tolerance / 10, max_nodes=max_nodes)
-    scalar = noncompact_matched_scalar(mu, angular_scale, **options)
+    def scalar_profile(mu):
+        return noncompact_matched_scalar(
+            mu, angular_scale, kernel=kernel, cutoff_multiplier=cutoff_multiplier,
+            tolerance=tolerance / 10, max_nodes=max_nodes,
+        )
+
+    scalar = scalar_profile(mu)
     cutoff = (np.pi if cutoff_multiplier is None
               else min(2 * angular_scale * cutoff_multiplier, np.pi))
     if kernel == "heat" and cutoff == np.pi:
@@ -337,7 +341,7 @@ def noncompact_matched_fiber_moments(mu, angular_scale, *, kernel, cutoff_multip
     split = np.maximum(theta, min(16 * angular_scale, support))
     previous = None
     count = 32
-    peak = float(noncompact_matched_scalar(np.array([1.]), angular_scale, **options)[0])
+    peak = float(scalar_profile(np.array([1.]))[0])
     while count <= max_nodes:
         nodes, weights = np.polynomial.legendre.leggauss(count)
         nodes, weights = (nodes + 1) / 2, weights / 2
@@ -351,7 +355,7 @@ def noncompact_matched_fiber_moments(mu, angular_scale, *, kernel, cutoff_multip
             sample = (start[nonempty, None]
                       + width[nonempty, None] * np.sin(np.pi * nodes / 2)**2)
             jacobian = width[nonempty, None] * np.pi / 2 * np.sin(np.pi * nodes)
-            g = noncompact_matched_scalar(np.cos(sample), angular_scale, **options)
+            g = scalar_profile(np.cos(sample))
             values = g * np.sin(sample) * jacobian
             integral[nonempty] += values @ weights
             moment = 4 * np.cos(sample / 2)**2 - (1 + x[nonempty, None])
@@ -381,12 +385,10 @@ def noncompact_matched_fiber_table(angular_scale, *, kernel, cutoff_multiplier=N
     if not np.isfinite(tolerance) or tolerance <= 0:
         raise ValueError("tolerance must be positive and finite")
     reference_tolerance = min(tolerance / 20, 1e-8)
-    options = dict(kernel=kernel, cutoff_multiplier=cutoff_multiplier,
-                   tolerance=reference_tolerance)
-
     def reference(angles):
         return np.stack(noncompact_matched_fiber_moments(
-            np.cos(angles), angular_scale, **options,
+            np.cos(angles), angular_scale, kernel=kernel, cutoff_multiplier=cutoff_multiplier,
+            tolerance=reference_tolerance,
         ), axis=-1)
 
     peak_values = reference(np.array([0.]))
@@ -433,6 +435,42 @@ def noncompact_matched_fiber_table(angular_scale, *, kernel, cutoff_multiplier=N
         return tuple(result[:, index].reshape(mu.shape) for index in range(3))
 
     return evaluate
+
+
+def spherical_spatial_fiber_kernel(angular_scale, *, kernel, filter_kind,
+                                   cutoff_multiplier=None, full_support=False):
+    """Return angular support and endpoint moments for a spherical spatial filter."""
+    if not np.isfinite(angular_scale) or angular_scale <= 0:
+        raise ValueError("angular_scale must be positive and finite")
+    if filter_kind not in ("les", "increment"):
+        raise ValueError(f"unknown filter_kind: {filter_kind}")
+    if not isinstance(full_support, (bool, np.bool_)):
+        raise ValueError("full_support must be a boolean")
+    if kernel == "mollifier":
+        if cutoff_multiplier is not None or full_support:
+            raise ValueError("support options apply only to Gaussian and heat kernels")
+        support = (2 if filter_kind == "les" else 4) * angular_scale
+        moment = mollifier_les_fiber_moments if filter_kind == "les" else mollifier_fiber_moments
+        return min(support, np.pi), partial(moment, angular_scale=angular_scale)
+    if kernel not in ("gaussian", "heat"):
+        raise ValueError("kernel must be 'mollifier', 'gaussian', or 'heat'")
+    if full_support == (cutoff_multiplier is not None):
+        raise ValueError("choose either full support or a cutoff multiplier")
+    if cutoff_multiplier is not None and (
+        not np.isfinite(cutoff_multiplier) or cutoff_multiplier <= 0
+    ):
+        raise ValueError("cutoff multiplier must be positive and finite")
+    h_support = (np.pi if cutoff_multiplier is None
+                 else min(2 * angular_scale * cutoff_multiplier, np.pi))
+    if h_support == 0 or np.cos(h_support) == 1:
+        raise ValueError("cutoff is too small to resolve in floating-point angular coordinates")
+    if filter_kind == "les":
+        moment = partial(noncompact_les_fiber_moments, angular_scale=angular_scale,
+                         kernel=kernel, cutoff_multiplier=cutoff_multiplier)
+        return h_support, moment
+    moment = noncompact_matched_fiber_table(angular_scale, kernel=kernel,
+                                           cutoff_multiplier=cutoff_multiplier)
+    return min(2 * h_support, np.pi), moment
 
 
 def mollifier_les_fiber_moments(mu, angular_scale, *, tolerance=1e-9, max_nodes=1024):

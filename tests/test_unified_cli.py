@@ -248,6 +248,48 @@ def test_pairwise_map_matches_fft_full_workflow(tmp_path, atmosphere, relationsh
     np.testing.assert_allclose(total_masses, masses, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("kernel,relationship,cutoff", [
+    ("gaussian", "same", 2.),
+    ("gaussian", "matched", 2.),
+    ("gaussian", "same", None),
+    ("heat", "same", 2.),
+    ("heat", "matched", None),
+])
+def test_noncompact_spatial_workflows_match(tmp_path, kernel, relationship, cutoff):
+    pytest.importorskip("numba")
+    from lossett.calc.spherical_fft_increment_filter import calculate_increment
+    from lossett.calc.spherical_fft_les_filter import calculate_les
+    from lossett.calc.spherical_pairwise_filter import PairwiseMap
+
+    ds = _input(tmp_path / "input.nc")
+    latitude = np.deg2rad(ds.lat.values)
+    longitude = np.deg2rad(ds.lon.values)
+    ds["u"].values[:] = np.cos(latitude)[None, None, :, None]
+    ds["v"].values[:] = (np.sin(latitude) * np.cos(latitude))[None, None, :, None]
+    fields = [ds[name].values[1, 1:4] for name in ("u", "v", "w")]
+    inputs = (latitude, longitude, [101., 102., 103.], [1., 2., 3.], None, 9.81, *fields, 0.4)
+    common = dict(coordinate_type="height", fluid="boussinesq", atmosphere="shallow",
+                  shallow_radius=100., quadrature_tolerance=10., kernel=kernel,
+                  cutoff_multiplier=cutoff, full_support=cutoff is None)
+    pairwise = PairwiseMap(*inputs, kernel_relationship=relationship, **common)
+    actual, masses = pairwise.calculate(("increment", "les"), decomposition=True)
+    increment, inc_mass = calculate_increment(*inputs, kernel_relationship=relationship, **common)
+    les, les_mass = calculate_les(*inputs, **common)
+    np.testing.assert_allclose(actual, np.stack((increment, les)), rtol=2e-9, atol=2e-12)
+    np.testing.assert_allclose(masses, np.stack((inc_mass, les_mass)), rtol=2e-9, atol=2e-12)
+
+
+def test_noncompact_spatial_requires_explicit_support_choice():
+    from lossett.calc.spherical_fft_kernels import build_kernels
+
+    lat = np.linspace(-np.pi / 2, np.pi / 2, 7)
+    with pytest.raises(ValueError, match="support"):
+        build_kernels(lat, 12, 3, 0.4, kernel="gaussian", filter_kind="les")
+    with pytest.raises(ValueError, match="support"):
+        build_kernels(lat, 12, 3, 0.4, kernel="heat", filter_kind="les",
+                      cutoff_multiplier=2., full_support=True)
+
+
 @pytest.mark.parametrize("atmosphere,relationship,formulation", [
     ("shallow", "matched", "both"),
     ("deep", "same", "increment"),

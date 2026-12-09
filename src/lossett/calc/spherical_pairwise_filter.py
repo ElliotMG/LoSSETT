@@ -14,16 +14,21 @@ from lossett.calc.group_increments import (
     reconstruct_group_vertical, reconstruct_group_vertical_decomposition,
 )
 from lossett.calc.spherical_vertical_reference import validate_vertical_reference
-from lossett.filtering.group_kernels import mollifier_fiber_moments, mollifier_les_fiber_moments
+from lossett.filtering.group_kernels import spherical_spatial_fiber_kernel
 
 
 class PairwiseMap:
-    """Evaluate the fused pairwise workflow on a three-level global grid."""
+    """Evaluate the fused pairwise workflow on a three-level global grid.
+
+    Gaussian and heat kernels require either ``full_support=True`` or a
+    ``cutoff_multiplier`` of H's effective radius.
+    """
 
     def __init__(self, latitude, longitude, radii, coordinate, density, gravity,
                  eastward, northward, radial, scale, *, coordinate_type, fluid,
                  atmosphere, shallow_radius=None, quadrature_tolerance=0.01,
-                 kernel_relationship="matched"):
+                 kernel_relationship="matched", kernel="mollifier",
+                 cutoff_multiplier=None, full_support=False):
         self.latitude, self.longitude = np.asarray(latitude, dtype=float), np.asarray(longitude, dtype=float)
         if (self.latitude.ndim != 1 or self.longitude.ndim != 1
                 or not np.allclose(self.latitude, np.linspace(-np.pi / 2, np.pi / 2, len(self.latitude)),
@@ -39,11 +44,18 @@ class PairwiseMap:
             raise ValueError("kernel_relationship must be 'matched' or 'same'")
         self.kernel_relationship = kernel_relationship
         support_factor = 4 if kernel_relationship == "matched" else 2
-        if not np.isfinite(scale) or not 0 < support_factor * scale < np.pi:
+        if kernel == "mollifier" and (not np.isfinite(scale) or not 0 < support_factor * scale < np.pi):
             raise ValueError("pairwise kernel support angle must be between zero and pi")
         if not np.isfinite(quadrature_tolerance) or quadrature_tolerance <= 0:
             raise ValueError("quadrature tolerance must be positive and finite")
         self.scale, self.quadrature_tolerance = scale, quadrature_tolerance
+        self.kernel, self.cutoff_multiplier, self.full_support = kernel, cutoff_multiplier, full_support
+        self.moment_kernels = {
+            "H": spherical_spatial_fiber_kernel(
+                scale, kernel=kernel, filter_kind="les",
+                cutoff_multiplier=cutoff_multiplier, full_support=full_support,
+            ),
+        }
         self.weights = _solid_angles(self.latitude, self.longitude).ravel()
         arrays = [np.asarray(value, dtype=float) for value in (eastward, northward, radial)]
         shape = (3, len(self.latitude), len(self.longitude))
@@ -69,11 +81,16 @@ class PairwiseMap:
         if key not in self.rings:
             mu = np.clip(self.directions @ self.points[row, 0], -1, 1)
             matched_g = kind == "G" and self.kernel_relationship == "matched"
-            support = (4 if matched_g else 2) * self.scale
+            moment_kind = "G" if matched_g else "H"
+            if moment_kind not in self.moment_kernels:
+                self.moment_kernels[moment_kind] = spherical_spatial_fiber_kernel(
+                    self.scale, kernel=self.kernel, filter_kind="increment",
+                    cutoff_multiplier=self.cutoff_multiplier, full_support=self.full_support,
+                )
+            support, generator = self.moment_kernels[moment_kind]
             indices = np.flatnonzero(mu >= np.cos(support) - 64 * np.finfo(float).eps)
             unique, inverse = np.unique(mu[indices], return_inverse=True)
-            generator = mollifier_fiber_moments if matched_g else mollifier_les_fiber_moments
-            moments = tuple(value[inverse] for value in generator(unique, self.scale))
+            moments = tuple(value[inverse] for value in generator(unique))
             mass = self.weights[indices] @ moments[0]
             if not np.isfinite(mass) or abs(mass - 1) > self.quadrature_tolerance:
                 raise ValueError(f"{kind} kernel mass at latitude row {row} is {mass}")
