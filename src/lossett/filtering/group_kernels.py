@@ -368,6 +368,73 @@ def noncompact_matched_fiber_moments(mu, angular_scale, *, kernel, cutoff_multip
     raise ValueError("matched spherical fiber moments did not converge; increase max_nodes")
 
 
+@lru_cache(maxsize=16)
+def noncompact_matched_fiber_table(angular_scale, *, kernel, cutoff_multiplier=None, tolerance=1e-8):
+    """Build a reusable interpolation of the matched G fiber moments.
+
+    Interpolation is in angular separation. Refinement checks three points
+    in each interval against direct convolution, using a peak-scaled absolute
+    tolerance; it is an empirical error check, not a rigorous global bound.
+    """
+    from scipy.interpolate import CubicSpline
+
+    if not np.isfinite(tolerance) or tolerance <= 0:
+        raise ValueError("tolerance must be positive and finite")
+    reference_tolerance = min(tolerance / 20, 1e-8)
+    options = dict(kernel=kernel, cutoff_multiplier=cutoff_multiplier,
+                   tolerance=reference_tolerance)
+
+    def reference(angles):
+        return np.stack(noncompact_matched_fiber_moments(
+            np.cos(angles), angular_scale, **options,
+        ), axis=-1)
+
+    peak_values = reference(np.array([0.]))
+    cutoff = (np.pi if cutoff_multiplier is None
+              else min(2 * angular_scale * cutoff_multiplier, np.pi))
+    if kernel == "heat" and cutoff == np.pi:
+        return lambda mu: heat_fiber_moments(mu, 2 * angular_scale**2, tolerance=reference_tolerance)
+
+    support = min(2 * cutoff, np.pi)
+    peak = max(float(peak_values[0, 0]), 1.)
+    cache = {0.: peak_values[0]}
+
+    def values(angles):
+        missing = np.unique([angle for angle in angles if angle not in cache])
+        if len(cache) + len(missing) > 4096:
+            raise ValueError("matched spherical fiber table exceeded its evaluation limit")
+        if missing.size:
+            calculated = reference(missing)
+            cache.update(zip(missing, calculated))
+        return np.stack([cache[angle] for angle in angles])
+
+    peak_points = np.minimum(support, 2 * angular_scale * np.array([0.25, 0.5, 1., 2., 4., 8.]))
+    knots = np.unique(np.r_[np.linspace(0, support, 9), peak_points])
+    for _ in range(32):
+        spline = CubicSpline(knots, values(knots), axis=0)
+        left, right = knots[:-1], knots[1:]
+        probes = (left[:, None] + (right - left)[:, None] * np.array([0.25, 0.5, 0.75])).ravel()
+        errors = np.max(np.abs(values(probes) - spline(probes)), axis=1).reshape(-1, 3)
+        bad = np.max(errors, axis=1) > tolerance * peak / 4
+        if not np.any(bad):
+            break
+        knots = np.sort(np.r_[knots, (left[bad] + right[bad]) / 2])
+    else:
+        raise ValueError("matched spherical fiber table did not converge")
+
+    def evaluate(mu):
+        mu = np.asarray(mu, dtype=float)
+        if not np.all(np.isfinite(mu)) or np.any((mu < -1) | (mu > 1)):
+            raise ValueError("mu must be finite and between -1 and 1")
+        angles = np.arccos(mu.ravel())
+        result = np.zeros((angles.size, 3))
+        inside = angles <= support
+        result[inside] = spline(angles[inside])
+        return tuple(result[:, index].reshape(mu.shape) for index in range(3))
+
+    return evaluate
+
+
 def mollifier_les_fiber_moments(mu, angular_scale, *, tolerance=1e-9, max_nodes=1024):
     """Return the moments of H with the standard-mollifier scalar endpoint kernel."""
     mu = np.asarray(mu, dtype=float)

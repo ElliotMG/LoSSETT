@@ -6,7 +6,7 @@ from scipy.special import eval_jacobi
 from lossett.calc.harmonic_vector_filter import _gaussian_scalar_multipliers
 from lossett.filtering.group_kernels import (
     _heat_scalar_density, heat_fiber_moments, noncompact_les_fiber_moments, noncompact_matched_fiber_moments,
-    noncompact_matched_scalar,
+    noncompact_matched_fiber_table, noncompact_matched_scalar,
 )
 
 
@@ -245,3 +245,52 @@ def test_matched_truncated_gaussian_fiber_moments_overlap_at_antipode():
     actual = noncompact_matched_fiber_moments(mu, scale, kernel="gaussian",
                                               cutoff_multiplier=cutoff)
     np.testing.assert_allclose(actual, expected, rtol=0, atol=3e-8)
+
+
+@pytest.mark.parametrize("kernel,scale,cutoff", [
+    ("gaussian", 0.2, 2.),
+    ("heat", 0.2, 2.),
+    ("gaussian", 0.7, None),
+    ("gaussian", 0.4, 2.5),
+])
+def test_matched_fiber_table_matches_direct_quadrature(kernel, scale, cutoff):
+    support = np.pi if cutoff is None else min(4 * scale * cutoff, np.pi)
+    angles = np.r_[0., support * np.array([0.031, 0.137, 0.267, 0.483, 0.716, 0.927, 0.997]),
+                   support, min(support + 0.1, np.pi)]
+    mu = np.cos(angles).reshape(2, 5)
+    table = noncompact_matched_fiber_table(scale, kernel=kernel, cutoff_multiplier=cutoff,
+                                           tolerance=1e-4)
+    actual = table(mu)
+    expected = noncompact_matched_fiber_moments(mu, scale, kernel=kernel, cutoff_multiplier=cutoff)
+    peak = float(noncompact_matched_scalar(np.array([1.]), scale, kernel=kernel,
+                                           cutoff_multiplier=cutoff)[0])
+    assert all(value.shape == mu.shape for value in actual)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-4 * max(peak, 1.))
+    if support < np.pi:
+        assert all(value[-1, -1] == 0. for value in actual)
+
+
+def test_matched_fiber_table_rejects_invalid_endpoints():
+    table = noncompact_matched_fiber_table(0.4, kernel="heat")
+    for mu in (np.nan, 1.1, -1.1):
+        with pytest.raises(ValueError, match="mu"):
+            table(np.array([mu]))
+
+
+def test_full_heat_fiber_table_matches_exact_semigroup():
+    mu = np.linspace(-1., 1., 11)
+    table = noncompact_matched_fiber_table(0.4, kernel="heat")
+    np.testing.assert_allclose(table(mu), heat_fiber_moments(mu, 2 * 0.4**2), rtol=1e-12, atol=1e-13)
+
+
+def test_matched_fiber_table_resolves_narrow_kernel():
+    scale, cutoff, tolerance = 0.02, 2., 1e-6
+    angles = 4 * scale * cutoff * np.array([0., 0.001, 0.08, 0.213, 0.471, 0.699, 0.961, 0.999])
+    mu = np.cos(angles)
+    table = noncompact_matched_fiber_table(scale, kernel="gaussian",
+                                           cutoff_multiplier=cutoff, tolerance=tolerance)
+    actual = table(mu)
+    expected = noncompact_matched_fiber_moments(mu, scale, kernel="gaussian",
+                                                cutoff_multiplier=cutoff, tolerance=1e-9)
+    peak = float(actual[0][0])
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=tolerance * peak)
