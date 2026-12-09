@@ -4,9 +4,9 @@ The unified interface is under development. The implemented paths are
 the global spherical-harmonic, spherical longitude-FFT, spherical pairwise and
 periodic Cartesian FFT backends, with geometric vertical velocity,
 endpoint increments, a standard mollifier H and matched G = H * H by default.
-The kernel must be selected explicitly.
-All four backends also support the same kernel for G and H. The
-interface accepts planned choices for other backends, kernels, boundaries,
+The kernel must be selected explicitly. The spherical harmonic backend also
+supports full-sphere Gaussian and heat kernels. All four backends support the
+same kernel for G and H. The interface accepts planned choices for other backends, boundaries,
 surface-intersection handling, horizontal-derivative-only diagnostics, pressure velocity,
 potential-temperature levels and midpoint increments, but rejects them with
 an explicit error. Do not interpret a listed choice as an implemented feature.
@@ -97,6 +97,15 @@ vertical convergence for the application. Cartesian outputs use `x` and `y`
 dimensions and record the original coordinate names in metadata. `--lmax` and
 `--threads` other than 1 are not supported on this path.
 
+For spherical harmonics, `--kernel gaussian` and `--kernel heat` use the full
+sphere. Supply `--representative-lengths`, not `--support-radii`: after
+dividing by `--representative-factor`, the result is H's Gaussian 1/e radius
+or heat diffusion length, respectively. These kernels require H as the scale
+reference; `--scale-reference g` is rejected. Matched G is the convolution
+H * H, not an independently truncated kernel. The output records H's effective
+radius and the full-sphere support radius for both kernels at each level.
+Gaussian and heat are not yet available through the other CLI backends.
+
 ## TOML configuration
 
 The same options can be provided in a TOML file, using the command-line names
@@ -186,13 +195,13 @@ not the older harmonic-specific CLI.
 | `--transfer-type` | Required | `increment`, `les`, or `both`. |
 | `--compute-decomposition`, `--no-compute-decomposition` | Off | Include or omit the four components along with the total. |
 | `--output-dtype` | `float32` | Transfer storage type, `float32` or `float64`; computation remains float64. |
-| `--kernel` | Required | `mollifier`, or planned `heat` or `gaussian`. |
+| `--kernel` | Required | `mollifier` on all backends; `heat` and `gaussian` on spherical harmonics only. |
 | `--kernel-relationship` | `matched` | `matched` means G = H * H; `same` means G = H. |
 | `--increment-position` | `endpoint` | `endpoint` or planned `midpoint`. |
-| `--support-radii` | Required unless representative lengths supplied | One or more distinct nominal support radii in metres. |
+| `--support-radii` | Required unless representative lengths supplied | One or more distinct nominal mollifier support radii in metres. |
 | `--representative-lengths` | Required unless support radii supplied | One or more representative physical lengths in metres, mutually exclusive with support radii. |
-| `--scale-reference` | `h` for LES only; `g` otherwise | Which kernel the input scales describe, `g` or `h`. |
-| `--representative-factor` | `1` | Representative length divided by the nominal support radius of the selected reference kernel. This is a declared convention, not a measured peak. |
+| `--scale-reference` | `h` for LES only or noncompact kernels; `g` otherwise | Which kernel the input scales describe, `g` or `h`. Gaussian and heat require `h`. |
+| `--representative-factor` | `1` | Representative length divided by the selected mollifier support radius, or by the Gaussian/heat H effective radius. |
 | `--reference-density` | None | One constant density or one per input vertical level, in kg m-3. |
 | `--density-variable` | None | Name of a one-dimensional reference-density variable in kg m-3, mutually exclusive with `--reference-density`. |
 | `--reference-pressure` | None | Input pressure-coordinate value at which `--reference-radius` is specified; required for spherical pressure input. |
@@ -212,7 +221,9 @@ periodic discrete kernels. A support radius and a representative
 length are different quantities; the default factor of one is an explicit
 convention, not an assertion that the G radial-integrand peak is at half its
 support. Output includes both supports, the representative length, the factor
-and the selected reference kernel.
+and the selected reference kernel. For Gaussian and heat, `h_effective_radius`
+is the Gaussian 1/e radius or heat diffusion length, and both support variables
+are the antipodal distance, π times the metric radius at each level.
 
 The output preserves the input `history` attribute and separately records the
 prefilter and collocation descriptions. Missing descriptions are marked

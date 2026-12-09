@@ -179,11 +179,17 @@ def _check_supported(args):
         (args.vertical_velocity_type, ("w",), "pressure velocity"),
         (args.surface_intersection, ("not-implemented",), "surface intersection handling"),
         (args.horizontal_only, (None, "horizontal-velocity"), "horizontal-derivative-only diagnostics"),
-        (args.kernel, ("mollifier",), "this kernel"),
         (args.increment_position, ("endpoint",), "midpoint increments"),
     ):
         if selected not in supported:
             raise NotImplementedError(f"{message} is not yet implemented in the unified CLI")
+    if args.kernel != "mollifier":
+        if args.representative_lengths is None:
+            raise ValueError("Gaussian and heat kernels require representative lengths, not support radii")
+        if args.scale_reference not in (None, "h"):
+            raise ValueError("Gaussian and heat representative lengths must describe H")
+        if args.geometry != "spherical" or args.backend not in ("auto", "harmonic"):
+            raise NotImplementedError("Gaussian and heat kernels currently require the spherical harmonic backend")
     if args.base_radius <= 0 or not np.isfinite(args.base_radius):
         raise ValueError("base radius must be positive and finite")
     if args.gravity <= 0 or not np.isfinite(args.gravity):
@@ -440,7 +446,9 @@ def _calculate(ds, args):
             or len(np.unique(raw_scales)) != len(raw_scales)):
         raise ValueError("scales must be distinct positive finite values")
     supports = raw_scales if args.support_radii is not None else raw_scales / args.representative_factor
-    scale_reference = args.scale_reference or ("h" if args.transfer_type == "les" else "g")
+    scale_reference = args.scale_reference or (
+        "h" if args.kernel != "mollifier" or args.transfer_type == "les" else "g"
+    )
     formulations = ("increment", "les") if args.transfer_type == "both" else (args.transfer_type,)
     components = ("total", "horizontal_isotropic", "horizontal_deviatoric", "vertical_normal", "mixed")
     data = np.empty((len(time_indices), len(stencils), len(supports), len(formulations),
@@ -458,20 +466,25 @@ def _calculate(ds, args):
                 matched = args.kernel_relationship == "matched"
                 g_factor = 4 if matched else 2
                 scale = support / ((g_factor if scale_reference == "g" else 2) * metric_radius)
-                if not 0 < g_factor * scale < np.pi:
+                if args.kernel == "mollifier" and not 0 < g_factor * scale < np.pi:
                     raise ValueError("mollifier G support must be smaller than half the sphere circumference")
                 spacing = max(np.pi / (len(lat) - 1), 2 * np.pi / len(lon))
-                support_factor = 2 if backend != "harmonic" and "les" in formulations else g_factor
-                if 2 * support_factor * scale / spacing < 10:
-                    warnings.warn(f"{'H' if support_factor == 2 and backend != 'harmonic' and 'les' in formulations else 'G'} "
-                                  "support diameter is below 10 grid spacings; "
-                                  "convergence is not guaranteed",
+                if args.kernel == "mollifier":
+                    support_factor = 2 if backend != "harmonic" and "les" in formulations else g_factor
+                    if 2 * support_factor * scale / spacing < 10:
+                        warnings.warn(
+                            f"{'H' if support_factor == 2 and backend != 'harmonic' and 'les' in formulations else 'G'} "
+                            "support diameter is below 10 grid spacings; convergence is not guaranteed",
+                            UserWarning, stacklevel=2,
+                        )
+                elif 4 * scale / spacing < 10:
+                    warnings.warn("H effective diameter is below 10 grid spacings; convergence is not guaranteed",
                                   UserWarning, stacklevel=2)
                 options = dict(coordinate_type="height" if args.vertical_coordinate_type == "z" else "pressure",
                                fluid=args.fluid, atmosphere=args.atmosphere,
                                shallow_radius=args.base_radius if args.atmosphere == "shallow" else None)
                 if backend == "harmonic":
-                    options.update(lmax=lmax, threads=args.threads)
+                    options.update(lmax=lmax, threads=args.threads, kernel=args.kernel)
                 else:
                     options["quadrature_tolerance"] = tolerance
                 inputs = (np.deg2rad(lat), np.deg2rad(lon), radii[stencil], coord[stencil],
@@ -516,14 +529,27 @@ def _calculate(ds, args):
     )
     if backend in ("fft", "pairwise"):
         resolved_config["quadrature_tolerance"] = tolerance
+    if args.kernel == "mollifier":
+        scale_variables = {
+            "g_support_radius": ("scale", supports * (
+                2 if args.kernel_relationship == "matched" and scale_reference == "h" else 1)),
+            "h_support_radius": ("scale", supports * (
+                0.5 if args.kernel_relationship == "matched" and scale_reference == "g" else 1)),
+        }
+    else:
+        metric_radii = np.array([args.base_radius if args.atmosphere == "shallow" else radii[s[1]]
+                                 for s in stencils])
+        full_support = np.broadcast_to(np.pi * metric_radii[:, None], (len(stencils), len(supports)))
+        scale_variables = {
+            "g_support_radius": (("level", "scale"), full_support),
+            "h_support_radius": (("level", "scale"), full_support),
+            "h_effective_radius": ("scale", supports),
+        }
     out = xr.Dataset(
         {"transfer": (("time", "level", "scale", "formulation", "component", "latitude", "longitude"), cast),
          "reference_radius": ("level", [radii[s[1]] for s in stencils]),
          "stencil_coordinate": (("level", "stencil"), np.array([coord[s] for s in stencils])),
-         "g_support_radius": ("scale", supports * (
-             2 if args.kernel_relationship == "matched" and scale_reference == "h" else 1)),
-         "h_support_radius": ("scale", supports * (
-             0.5 if args.kernel_relationship == "matched" and scale_reference == "g" else 1)),
+         **scale_variables,
          "representative_length": ("scale", supports * args.representative_factor)},
         coords={"time": ds[args.time_coordinate].values[time_indices], "level": coord[[s[1] for s in stencils]],
                 "scale": supports, "stencil": [0, 1, 2], "formulation": list(formulations),
@@ -537,7 +563,9 @@ def _calculate(ds, args):
                "gravity_m_s-2": args.gravity, "kernel": args.kernel, "kernel_relationship": args.kernel_relationship,
                "increment_position": args.increment_position, "scale_reference": scale_reference,
                "scale_input_type": "support_radius" if args.support_radii is not None else "representative_length",
-               "representative_length_definition": "input-reference support radius times representative_factor",
+               "representative_length_definition": (
+                   "input-reference support radius times representative_factor" if args.kernel == "mollifier"
+                   else "H effective radius times representative_factor"),
                "representative_factor": args.representative_factor,
                "vertical_derivatives": "three-point stencil",
                "component_comparison": "increment and LES components are not generally termwise equivalent",
@@ -558,9 +586,12 @@ def _calculate(ds, args):
                "input_horizontal_coordinate_names": ", ".join((xname, yname)),
                "input_vertical_unit": unit,
                "resolved_config": json.dumps(resolved_config, sort_keys=True, allow_nan=False),
-               "limitations": ("nominal compact support before spectral truncation; convergence is not guaranteed"
-                               if backend == "harmonic" else
-                               "finite grid quadrature and finite-difference derivatives; convergence is not guaranteed")},
+               "limitations": (
+                   ("nominal compact support before spectral truncation; convergence is not guaranteed"
+                    if args.kernel == "mollifier"
+                    else "full-sphere kernel with finite spectral bandwidth; convergence is not guaranteed")
+                   if backend == "harmonic" else
+                   "finite grid quadrature and finite-difference derivatives; convergence is not guaranteed")},
     )
     if backend == "harmonic":
         out.attrs.update(lmax=lmax, threads=args.threads, increment_product_analysis_lmax=3 * lmax,
@@ -591,6 +622,13 @@ def _calculate(ds, args):
     out.level.attrs["positive"] = "up" if args.vertical_coordinate_type == "z" else "down"
     for name in ("scale", "reference_radius", "g_support_radius", "h_support_radius", "representative_length"):
         out[name].attrs["units"] = "m"
+    if args.kernel != "mollifier":
+        out.h_effective_radius.attrs.update(
+            units="m", description=("Gaussian 1/e radius" if args.kernel == "gaussian"
+                                    else "heat diffusion length, sqrt(4t) times metric radius"),
+        )
+        for name in ("h_support_radius", "g_support_radius"):
+            out[name].attrs["description"] = "Full sphere: half the metric sphere circumference."
     out.latitude.attrs["units"] = "degrees_north"
     out.longitude.attrs["units"] = "degrees_east"
     out.latitude.attrs["standard_name"] = "latitude"

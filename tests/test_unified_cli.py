@@ -6,6 +6,7 @@ import xarray as xr
 
 from lossett.cli import _check_supported, _parse_arguments, _parser, main
 from lossett.calc.harmonic_increment_filter import calculate_increment
+from lossett.calc.harmonic_les_filter import calculate_les
 
 
 def _input(path):
@@ -402,12 +403,81 @@ def test_spherical_fft_pressure_anelastic_horizontal_only_zarr(tmp_path):
     (["--boundary", "limited-area"], "global-sphere"),
     (["--vertical-velocity-type", "omega"], "pressure velocity"),
     (["--increment-position", "midpoint"], "midpoint increments"),
-    (["--kernel", "heat"], "kernel"),
     (["--horizontal-only", "horizontal-derivatives"], "horizontal-derivative-only"),
 ])
 def test_planned_options_fail_explicitly(tmp_path, options, message):
     args = _parser().parse_args(_arguments(tmp_path / "input.nc", tmp_path) + options)
     with pytest.raises(NotImplementedError, match=message):
+        _check_supported(args)
+
+
+@pytest.mark.parametrize("kernel", ["gaussian", "heat"])
+@pytest.mark.parametrize("relationship", ["same", "matched"])
+def test_spherical_harmonic_noncompact_kernel_uses_h_length_and_full_support(
+    tmp_path, kernel, relationship,
+):
+    source = tmp_path / "input.nc"
+    ds = _input(source)
+    args = _arguments(source, tmp_path)
+    args[args.index("--kernel") + 1] = kernel
+    args[args.index("--support-radii")] = "--representative-lengths"
+    args[args.index("--representative-lengths") + 1] = "40"
+    args += ["--representative-factor", "2", "--kernel-relationship", relationship,
+             "--compute-decomposition", "--output-dtype", "float64"]
+    with pytest.warns(UserWarning):
+        main(args)
+    zero = np.zeros((3, 9, 16))
+    expected = calculate_increment(
+        np.deg2rad(ds.lat), np.deg2rad(ds.lon), [101., 102., 103.], [1., 2., 3.],
+        None, None, zero, zero, ds.w.values[1, 1:4], 20 / (2 * 100), lmax=2,
+        coordinate_type="height", fluid="boussinesq", atmosphere="shallow", shallow_radius=100.,
+        kernel=kernel, kernel_relationship=relationship,
+    )
+    expected_les = calculate_les(
+        np.deg2rad(ds.lat), np.deg2rad(ds.lon), [101., 102., 103.], [1., 2., 3.],
+        None, None, zero, zero, ds.w.values[1, 1:4], 20 / (2 * 100), lmax=2,
+        coordinate_type="height", fluid="boussinesq", atmosphere="shallow", shallow_radius=100.,
+        kernel=kernel,
+    )[0]
+    with xr.open_dataset(tmp_path / "transfer.nc") as out:
+        assert out.attrs["kernel"] == kernel
+        assert out.attrs["scale_reference"] == "h"
+        assert out.attrs["scale_input_type"] == "representative_length"
+        np.testing.assert_array_equal(out.representative_length, [40.])
+        np.testing.assert_array_equal(out.h_effective_radius, [20.])
+        np.testing.assert_allclose(out.h_support_radius, [[np.pi * 100]])
+        np.testing.assert_allclose(out.g_support_radius, [[np.pi * 100]])
+        np.testing.assert_allclose(out.transfer.sel(formulation="increment").values[0, 0, 0],
+                                   expected.transpose(2, 0, 1), rtol=0, atol=0)
+        np.testing.assert_allclose(out.transfer.sel(formulation="les").values[0, 0, 0],
+                                   expected_les.transpose(2, 0, 1), rtol=0, atol=0)
+
+
+def test_noncompact_full_support_uses_each_deep_metric_radius(tmp_path):
+    source = tmp_path / "input.nc"
+    _input(source)
+    args = _arguments(source, tmp_path)
+    args[args.index("--kernel") + 1] = "heat"
+    args[args.index("--support-radii")] = "--representative-lengths"
+    args += ["--levels", "1", "3", "--atmosphere", "deep"]
+    with pytest.warns(UserWarning):
+        main(args)
+    with xr.open_dataset(tmp_path / "transfer.nc") as out:
+        np.testing.assert_allclose(out.h_support_radius[:, 0], np.pi * np.array([101., 103.]))
+        np.testing.assert_allclose(out.g_support_radius[:, 0], np.pi * np.array([101., 103.]))
+
+
+@pytest.mark.parametrize("options, message", [
+    (["--kernel", "gaussian"], "representative lengths"),
+    (["--kernel", "heat", "--representative-lengths", "40", "--scale-reference", "g"], "H"),
+])
+def test_noncompact_kernel_rejects_ambiguous_scales(tmp_path, options, message):
+    argv = _arguments(tmp_path / "input.nc", tmp_path)
+    if "--representative-lengths" in options:
+        index = argv.index("--support-radii")
+        del argv[index:index + 2]
+    args = _parse_arguments(argv + options)
+    with pytest.raises(ValueError, match=message):
         _check_supported(args)
 
 
@@ -455,6 +525,32 @@ def test_cli_kernel_can_complete_or_override_toml_configuration(tmp_path):
     assert _parse_arguments(["--config", str(config), "--kernel", "gaussian"]).kernel == "gaussian"
     config.write_text(contents.replace('kernel = "mollifier"', 'kernel = "heat"'))
     assert _parse_arguments(["--config", str(config), "--kernel", "mollifier"]).kernel == "mollifier"
+
+
+def test_toml_config_runs_full_sphere_heat_kernel(tmp_path):
+    source, config = tmp_path / "input.nc", tmp_path / "run.toml"
+    _input(source)
+    contents = (_config(source, tmp_path).replace('kernel = "mollifier"', 'kernel = "heat"')
+                .replace("support_radii = [80]", "representative_lengths = [40]"))
+    config.write_text(contents)
+    with pytest.warns(UserWarning):
+        main(["--config", str(config)])
+    with xr.open_dataset(tmp_path / "transfer.nc") as out:
+        assert out.attrs["kernel"] == "heat"
+        assert out.attrs["scale_reference"] == "h"
+        np.testing.assert_array_equal(out.h_effective_radius, [40.])
+        assert np.isfinite(out.transfer).all()
+
+
+@pytest.mark.parametrize("backend", ["fft", "pairwise"])
+def test_noncompact_spatial_kernel_is_explicitly_unimplemented(tmp_path, backend):
+    argv = _arguments(tmp_path / "input.nc", tmp_path)
+    for option in ("--support-radii", "--lmax"):
+        index = argv.index(option)
+        del argv[index:index + 2]
+    argv += ["--kernel", "heat", "--representative-lengths", "40", "--backend", backend]
+    with pytest.raises(NotImplementedError, match="harmonic backend"):
+        main(argv + ["--validate-config"])
 
 
 def test_toml_configuration_cli_overrides_and_resolved_metadata(tmp_path):
