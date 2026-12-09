@@ -47,20 +47,27 @@ def cc_weights(nlat, nlon):
     return np.broadcast_to(weights[:, None] * 2 * np.pi / nlon, (nlat, nlon))
 
 
-def test_harmonic_velocity_and_matched_composition():
+@pytest.mark.parametrize("kernel", ["mollifier", "gaussian", "heat"])
+def test_harmonic_velocity_and_matched_composition(kernel):
     lat, lon, normal, east, north = grid(33, 64)
     u, v, w = velocity(normal, east, north)
     scale, degree = 0.7, 24
-    multiplier = _mollifier_scalar_multipliers(scale, degree)
-    assert np.any(multiplier < 0)
-    np.testing.assert_allclose(_mollifier_spectral_coefficients(scale, degree),
-                               (2 * np.arange(degree + 1) + 1) * multiplier**2, rtol=0, atol=0)
-    filtered = filter_velocity(lat, lon, u, v, w, scale, lmax=degree)
+    if kernel == "mollifier":
+        multiplier = _mollifier_scalar_multipliers(scale, degree)
+        assert np.any(multiplier < 0)
+        np.testing.assert_allclose(_mollifier_spectral_coefficients(scale, degree),
+                                   (2 * np.arange(degree + 1) + 1) * multiplier**2, rtol=0, atol=0)
+    elif kernel == "gaussian":
+        multiplier = _gaussian_scalar_multipliers(scale, degree)
+    else:
+        degrees = np.arange(degree + 1)
+        multiplier = np.exp(-scale**2 * degrees * (degrees + 1))
+    filtered = filter_velocity(lat, lon, u, v, w, scale, lmax=degree, kernel=kernel)
     np.testing.assert_allclose(filtered[0], multiplier[1] * u, atol=2e-13)
     np.testing.assert_allclose(filtered[1], multiplier[1] * v, atol=2e-13)
     np.testing.assert_allclose(filtered[2], 1.2 + multiplier[1] * (w - 1.2), atol=2e-13)
-    twice = filter_velocity(lat, lon, *filtered, scale, lmax=degree)
-    matched = filter_velocity(lat, lon, u, v, w, scale, lmax=degree, kind="increment")
+    twice = filter_velocity(lat, lon, *filtered, scale, lmax=degree, kernel=kernel)
+    matched = filter_velocity(lat, lon, u, v, w, scale, lmax=degree, kind="increment", kernel=kernel)
     np.testing.assert_allclose(twice, matched, atol=3e-13)
 
 
@@ -73,14 +80,55 @@ def test_gaussian_response_matches_independent_quadrature(scale):
     weighted = weights * np.sin(theta) * np.exp(-(theta / (2 * scale))**2)
     expected = weighted @ np.polynomial.legendre.legvander(np.cos(theta), degree)
     expected /= expected[0]
-    np.testing.assert_allclose(_gaussian_scalar_multipliers(scale, degree), expected, rtol=0, atol=2e-13)
+    np.testing.assert_allclose(
+        _gaussian_scalar_multipliers(scale, degree, cutoff_multiplier=5.), expected, rtol=0, atol=2e-13,
+    )
+
+
+@pytest.mark.parametrize("cutoff_multiplier", [None, 2., 4.])
+def test_gaussian_response_uses_requested_full_or_truncated_support(cutoff_multiplier):
+    scale, degree = 0.4, 20
+    nodes, weights = np.polynomial.legendre.leggauss(600)
+    cutoff = np.pi if cutoff_multiplier is None else min(2 * scale * cutoff_multiplier, np.pi)
+    theta = cutoff * (nodes + 1) / 2
+    weighted = weights * np.sin(theta) * np.exp(-(theta / (2 * scale))**2)
+    expected = weighted @ np.polynomial.legendre.legvander(np.cos(theta), degree)
+    expected /= expected[0]
+    np.testing.assert_allclose(
+        _gaussian_scalar_multipliers(scale, degree, cutoff_multiplier=cutoff_multiplier),
+        expected, rtol=0, atol=2e-13,
+    )
+
+
+def test_full_sphere_gaussian_response_resolves_narrow_kernel():
+    scale, degree = 1e-4, 20
+    nodes, weights = np.polynomial.legendre.leggauss(600)
+    theta = 12 * scale * (nodes + 1)
+    weighted = weights * np.sin(theta) * np.exp(-(theta / (2 * scale))**2)
+    expected = weighted @ np.polynomial.legendre.legvander(np.cos(theta), degree)
+    expected /= expected[0]
+    np.testing.assert_allclose(
+        _gaussian_scalar_multipliers(scale, degree, cutoff_multiplier=None),
+        expected, rtol=0, atol=2e-13,
+    )
+
+
+def test_gaussian_response_rejects_unresolvable_scale():
+    with pytest.raises(ArithmeticError, match="normalization"):
+        _gaussian_scalar_multipliers(1e-200, 8)
+
+
+@pytest.mark.parametrize("cutoff_multiplier", [0., -1., np.nan, np.inf])
+def test_gaussian_response_rejects_invalid_cutoff_multiplier(cutoff_multiplier):
+    with pytest.raises(ValueError, match="cutoff"):
+        _gaussian_scalar_multipliers(0.2, 4, cutoff_multiplier=cutoff_multiplier)
 
 
 def test_gaussian_velocity_and_tensor_use_the_same_response():
     lat, lon, normal, east, north = grid(33, 64)
     u, v, w = velocity(normal, east, north)
     scale, degree = 0.2, 24
-    response = _gaussian_scalar_multipliers(scale, degree)
+    response = _gaussian_scalar_multipliers(scale, degree, cutoff_multiplier=None)
     filtered = filter_velocity(lat, lon, u, v, w, scale, lmax=degree, kernel="gaussian")
     np.testing.assert_allclose(filtered[0], response[1] * u, atol=2e-13)
     np.testing.assert_allclose(filtered[1], response[1] * v, atol=2e-13)
@@ -90,6 +138,47 @@ def test_gaussian_velocity_and_tensor_use_the_same_response():
     expected = np.trace(matrix) / 3 * np.eye(3) + response[2] * (matrix - np.trace(matrix) / 3 * np.eye(3))
     actual = filter_tensor(lat, lon, tensor, scale, lmax=degree, kernel="gaussian")
     np.testing.assert_allclose(actual, np.broadcast_to(expected, actual.shape), rtol=0, atol=2e-13)
+
+
+@pytest.mark.parametrize("kind", ["les", "increment"])
+def test_heat_velocity_uses_group_heat_response(kind):
+    lat, lon, normal, east, north = grid(33, 64)
+    u, v, w = velocity(normal, east, north)
+    scale, degree = 0.4, 24
+    response = np.exp(-(scale**2) * 2)
+    if kind == "increment":
+        response **= 2
+    filtered = filter_velocity(lat, lon, u, v, w, scale, lmax=degree, kind=kind, kernel="heat")
+    np.testing.assert_allclose(filtered[0], response * u, atol=2e-13)
+    np.testing.assert_allclose(filtered[1], response * v, atol=2e-13)
+    np.testing.assert_allclose(filtered[2], 1.2 + response * (w - 1.2), atol=2e-13)
+
+
+@pytest.mark.parametrize("kernel", ["gaussian", "heat"])
+def test_noncompact_harmonic_scale_can_exceed_mollifier_limit(kernel):
+    lat, lon, normal, east, north = grid(17, 32)
+    u, v, w = velocity(normal, east, north)
+    result = filter_velocity(lat, lon, u, v, w, 2., lmax=8, kernel=kernel)
+    assert np.isfinite(result).all()
+
+
+@pytest.mark.parametrize("kernel", ["gaussian", "heat"])
+def test_harmonic_les_uses_selected_kernel(kernel):
+    lat, lon, normal, east, north = grid(17, 32)
+    u, v, w = velocity(normal, east, north)
+    factors = np.array([0.8, 1., 1.2])[:, None, None]
+    scale, degree = 0.25, 8
+    _, vectors, _ = calculate_les(
+        lat, lon, [2.4, 2.2, 2.], [150., 200., 250.], [0.24, 0.32, 0.39], 1.1,
+        factors * u, factors * v, factors * w, scale, lmax=degree, kernel=kernel,
+    )
+    if kernel == "gaussian":
+        response = _gaussian_scalar_multipliers(scale, degree, cutoff_multiplier=None)[1]
+    else:
+        response = np.exp(-2 * scale**2)
+    expected = (response * u[..., None] * east + response * v[..., None] * north
+                + (1.2 + response * (w - 1.2))[..., None] * normal)
+    np.testing.assert_allclose(vectors, factors[..., None] * expected, rtol=0, atol=3e-13)
 
 
 def test_harmonic_velocity_agrees_with_pairwise_group_filter():
@@ -178,7 +267,7 @@ def test_harmonic_tensor_rejects_nonphysical_inputs():
 
 
 @pytest.mark.parametrize("kind", ["les", "increment"])
-@pytest.mark.parametrize("kernel", ["mollifier", "gaussian"])
+@pytest.mark.parametrize("kernel", ["mollifier", "gaussian", "heat"])
 def test_velocity_product_dealiases_before_truncating(kind, kernel):
     degree = 8
     lat, lon, normal, _, _ = grid(degree + 2, 2 * degree + 1)
@@ -188,8 +277,12 @@ def test_velocity_product_dealiases_before_truncating(kind, kernel):
                              (len(lat), len(lon)))
     zero = np.zeros_like(radial)
     product = np.polynomial.legendre.legmul(coefficients, coefficients)[:degree + 1]
-    multiplier = _mollifier_scalar_multipliers if kernel == "mollifier" else _gaussian_scalar_multipliers
-    response = multiplier(0.7, 2 * degree)[:degree + 1]
+    if kernel == "heat":
+        orders = np.arange(degree + 1)
+        response = np.exp(-0.7**2 * orders * (orders + 1))
+    else:
+        multiplier = _mollifier_scalar_multipliers if kernel == "mollifier" else _gaussian_scalar_multipliers
+        response = multiplier(0.7, 2 * degree)[:degree + 1]
     if kind == "increment":
         response = response**2
     scalar = np.polynomial.legendre.legval(np.sin(lat[:, None]), product * response)

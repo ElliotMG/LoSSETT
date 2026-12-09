@@ -14,7 +14,7 @@ def _dot(left, right):
 
 
 def _shell_moments(lat, lon, u, v, w, radius, scale, lmax, threads, *, horizontal,
-                   atmosphere="deep", output_lmax=None, kernel_relationship="matched"):
+                   atmosphere="deep", output_lmax=None, kernel_relationship="matched", kernel="mollifier"):
     """Filter the scalar, vector and tensor moments needed at one pressure level."""
     u, v, w = _validate_velocity(lat, lon, u, v, w)
     fine_lmax = 3 * lmax
@@ -32,7 +32,7 @@ def _shell_moments(lat, lon, u, v, w, radius, scale, lmax, threads, *, horizonta
     fine_theta, fine_east, fine_normal = _basis(*fine_grid)
     fine_v = tangent[0, ..., None] * fine_theta + tangent[1, ..., None] * fine_east
     kind = "increment" if kernel_relationship == "matched" else "les"
-    response = _response(scale, fine_lmax, kind)
+    response = _response(scale, fine_lmax, kind, kernel)
     options = dict(output_grid=output_grid, output_lmax=lmax if output_lmax is None else output_lmax)
 
     def scalar(value):
@@ -72,7 +72,8 @@ def _shell_moments(lat, lon, u, v, w, radius, scale, lmax, threads, *, horizonta
     fdivw2, fdivv2 = scalar(divergence * radial**2), scalar(divergence * v2)
     fdivv = vector(divergence[..., None] * fine_v)
     fstrainv, fvev = vector(strain_v), scalar(_dot(fine_v, strain_v))
-    fstrain = _filter_tensor(fine_lat, fine_lon, strain, scale, fine_lmax, kind, threads, **options)
+    fstrain = _filter_tensor(fine_lat, fine_lon, strain, scale, fine_lmax, kind, threads,
+                             kernel=kernel, **options)
     ae = (fvev - 2 * _dot(origin_v, fstrainv)
           + np.einsum("...i,...ij,...j->...", origin_v, fstrain, origin_v))
     div_qh = fdivv2 + pp * fdiv - 2 * _dot(origin_v, fdivv)
@@ -94,7 +95,7 @@ def _shell_moments(lat, lon, u, v, w, radius, scale, lmax, threads, *, horizonta
 def calculate_increment(latitude, longitude, radii, pressure, density, gravity,
                         eastward, northward, radial, scale, *, lmax, threads=1, output_lmax=None,
                         coordinate_type="pressure", fluid="anelastic", atmosphere="deep",
-                        shallow_radius=None, kernel_relationship="matched"):
+                        shallow_radius=None, kernel_relationship="matched", kernel="mollifier"):
     """Calculate the middle-level group-increment transfer on a full sphere.
 
     Latitude and longitude are radians on a regular global pole-inclusive
@@ -102,10 +103,11 @@ def calculate_increment(latitude, longitude, radii, pressure, density, gravity,
     shape (3, latitude, longitude). Radii, pressure and reference density
     contain three corresponding levels in metres, Pa and kg/m3; gravity is
     in m/s2. The caller must supply a consistent hydrostatic reference profile.
-    ``scale`` is the angular H mollifier parameter. With the default
-    ``kernel_relationship="matched"``, G = H * H and its support angle is
-    min(4*scale, pi). With ``"same"``, G = H and its support angle is
-    2*scale.
+    For the mollifier, ``scale`` is half the angular H support.
+    For the Gaussian, 2*scale is the angular 1/e radius; for the heat
+    kernel, 2*scale is the angular diffusion length. Both have full support.
+    With ``kernel_relationship="matched"``, G is the convolution H * H;
+    with ``"same"``, G = H.
 
     Inputs are projected to degree ``lmax`` before products are formed on a
     grid resolving degree 3*lmax. Filtered moments are truncated to
@@ -122,7 +124,7 @@ def calculate_increment(latitude, longitude, radii, pressure, density, gravity,
     in metres; Boussinesq height coordinates do not require density or gravity.
     Shallow geometry requires ``shallow_radius``, the fixed metric radius.
     """
-    lat, lon = _validate_filter(latitude, longitude, scale, lmax, "increment", threads, 2)
+    lat, lon = _validate_filter(latitude, longitude, scale, lmax, "increment", threads, 2, kernel=kernel)
     if kernel_relationship not in ("matched", "same"):
         raise ValueError("kernel_relationship must be 'matched' or 'same'")
     if output_lmax is not None and (isinstance(output_lmax, bool) or not isinstance(output_lmax, int)
@@ -138,7 +140,7 @@ def calculate_increment(latitude, longitude, radii, pressure, density, gravity,
         raise ValueError("invalid three-level increment fields")
     levels = [_shell_moments(lat, lon, *(value[level] for value in arrays), metric_radii[level],
                              scale, lmax, threads, horizontal=level == 1, atmosphere=atmosphere,
-                             output_lmax=output_lmax, kernel_relationship=kernel_relationship)
+                             output_lmax=output_lmax, kernel_relationship=kernel_relationship, kernel=kernel)
               for level in range(3)]
     _, _, normal = _basis(lat, lon)
     velocity = np.stack([level["velocity"] for level in levels])

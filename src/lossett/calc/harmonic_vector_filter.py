@@ -5,6 +5,8 @@ as the pairwise implementation. Products supplied on the grid can alias unless
 the product is resolved; filtering does not undo aliasing.
 """
 
+from typing import Optional
+
 import ducc0
 import numpy as np
 
@@ -27,10 +29,14 @@ def _validate_grid(latitude, longitude, lmax, threads, minimum_degree):
     return lat, lon
 
 
-def _validate_filter(latitude, longitude, scale, lmax, kind, threads, minimum_degree):
+def _validate_filter(latitude, longitude, scale, lmax, kind, threads, minimum_degree, *, kernel="mollifier"):
     lat, lon = _validate_grid(latitude, longitude, lmax, threads, minimum_degree)
-    if not np.isfinite(scale) or not 0 < scale < np.pi / 2:
-        raise ValueError("scale must be finite and between 0 and pi/2")
+    if kernel not in ("mollifier", "gaussian", "heat"):
+        raise ValueError("kernel must be 'mollifier', 'gaussian', or 'heat'")
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("scale must be positive and finite")
+    if kernel == "mollifier" and scale >= np.pi / 2:
+        raise ValueError("mollifier scale must be between 0 and pi/2")
     if kind not in ("les", "increment"):
         raise ValueError("kind must be 'les' or 'increment'")
     return lat, lon
@@ -40,24 +46,45 @@ def _response(scale, lmax, kind, kernel="mollifier"):
     if kernel == "mollifier":
         response = _mollifier_scalar_multipliers(float(scale), lmax)
     elif kernel == "gaussian":
-        response = _gaussian_scalar_multipliers(float(scale), lmax)
+        response = _gaussian_scalar_multipliers(float(scale), lmax, cutoff_multiplier=None)
+    elif kernel == "heat":
+        degrees = np.arange(lmax + 1, dtype=float)
+        with np.errstate(over="ignore"):
+            response = np.exp(-(scale * np.sqrt(degrees * (degrees + 1)))**2)
     else:
-        raise ValueError("kernel must be 'mollifier' or 'gaussian'")
+        raise ValueError("kernel must be 'mollifier', 'gaussian', or 'heat'")
     return response**2 if kind == "increment" else response
 
 
-def _gaussian_scalar_multipliers(scale, degree):
-    """Scalar response for exp(-(theta/(2*scale))**2), cut off at five widths."""
+def _gaussian_scalar_multipliers(scale, degree, *, cutoff_multiplier: Optional[float] = None):
+    """Scalar response for a Gaussian, using full support or a width cutoff."""
+    if cutoff_multiplier is not None and (
+        not np.isfinite(cutoff_multiplier) or cutoff_multiplier <= 0
+    ):
+        raise ValueError("cutoff multiplier must be positive and finite")
     nodes, weights = np.polynomial.legendre.leggauss(32)
-    cutoff = min(10 * scale, np.pi)
-    panels = max(1, int(np.ceil((2 * degree + 2) * cutoff / (32 * np.pi))))
-    width = cutoff / panels
-    theta = (width * np.arange(panels)[:, None] + width * (nodes[None, :] + 1) / 2).ravel()
+    cutoff = np.pi if cutoff_multiplier is None else min(2 * scale * cutoff_multiplier, np.pi)
+    # Resolve the narrow peak independently of the size of the full sphere.
+    peak_end = min(16 * scale, cutoff)
+    segments = [(0., peak_end)]
+    if peak_end < cutoff:
+        segments.append((peak_end, cutoff))
+    theta_parts, weight_parts = [], []
+    for lower, upper in segments:
+        panels = max(1, int(np.ceil((2 * degree + 2) * (upper - lower) / (32 * np.pi))))
+        width = (upper - lower) / panels
+        starts = lower + width * np.arange(panels)
+        theta_parts.append((starts[:, None] + width * (nodes[None, :] + 1) / 2).ravel())
+        weight_parts.append(np.tile(weights * width / 2, panels))
+    theta = np.concatenate(theta_parts)
     x = np.cos(theta)
-    weighted = np.tile(weights * width / 2, panels) * np.sin(theta) * np.exp(-(theta / (2 * scale))**2)
+    with np.errstate(over="ignore"):
+        weighted = np.concatenate(weight_parts) * np.sin(theta) * np.exp(-(theta / (2 * scale))**2)
     response = np.empty(degree + 1)
     previous = np.ones_like(x)
     response[0] = weighted @ previous
+    if not np.isfinite(response[0]) or response[0] <= 0:
+        raise ArithmeticError("Gaussian response normalization could not be resolved")
     if degree:
         current = x.copy()
         response[1] = weighted @ current
@@ -108,10 +135,11 @@ def filter_velocity(latitude, longitude, eastward, northward, radial, scale, *,
                     lmax, kind="les", threads=1, kernel="mollifier"):
     """Apply a group filter to vector harmonics.
 
-    The Gaussian profile is exp(-(theta/(2*scale))**2), truncated at five
-    widths or the antipode. The default remains the compact mollifier.
+    The Gaussian profile is exp(-(theta/(2*scale))**2) over the full sphere.
+    For the heat kernel, ``scale**2`` is the dimensionless diffusion time.
+    The default remains the compact mollifier.
     """
-    lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 1)
+    lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 1, kernel=kernel)
     u, v, w = _validate_velocity(lat, lon, eastward, northward, radial)
     response = _response(scale, lmax, kind, kernel)
     horizontal = _filter_spin(np.stack((-v, u)), 1, response, lat, lon, lmax, threads)
@@ -139,7 +167,7 @@ def filter_tensor(latitude, longitude, tensor, scale, *, lmax, kind="les", threa
     nonlinear products were formed on a grid resolving their full bandwidth.
     The Gaussian kernel has the same scale and cutoff as ``filter_velocity``.
     """
-    lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 2)
+    lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 2, kernel=kernel)
     return _filter_tensor(lat, lon, tensor, scale, lmax, kind, threads, kernel=kernel)
 
 
@@ -189,7 +217,7 @@ def filter_velocity_product(latitude, longitude, eastward, northward, radial, sc
     truncated to lmax before synthesis back on the input grid.
     The Gaussian kernel has the same scale and cutoff as ``filter_velocity``.
     """
-    lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 2)
+    lat, lon = _validate_filter(latitude, longitude, scale, lmax, kind, threads, 2, kernel=kernel)
     u, v, w = _validate_velocity(lat, lon, eastward, northward, radial)
     fine_lat = np.linspace(-np.pi / 2, np.pi / 2, 2 * lmax + 2)
     fine_lon = lon[0] + np.arange(4 * lmax + 1) * (2 * np.pi / (4 * lmax + 1))

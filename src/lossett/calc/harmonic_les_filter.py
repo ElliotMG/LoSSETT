@@ -12,7 +12,7 @@ from lossett.calc.spherical_les_reconstruction import reconstruct_les
 def calculate_les(latitude, longitude, radii, pressure, density, gravity,
                   eastward, northward, radial, scale, *, lmax, threads=1, derivatives="spectral",
                   coordinate_type="pressure", fluid="anelastic", atmosphere="deep",
-                  shallow_radius=None):
+                  shallow_radius=None, kernel="mollifier"):
     """Calculate the middle-level LES transfer on a full sphere.
 
     Latitude and longitude are radians on a regular global pole-inclusive
@@ -20,8 +20,9 @@ def calculate_les(latitude, longitude, radii, pressure, density, gravity,
     shape (3, latitude, longitude). Radii, pressure and reference density
     contain three corresponding levels in metres, Pa and kg/m3; gravity is
     in m/s2. The caller must supply a consistent hydrostatic reference profile.
-    ``scale`` is the angular H mollifier parameter, with H support angle
-    2*scale.
+    For the mollifier, ``scale`` is half the angular H support.
+    For the Gaussian, 2*scale is the angular 1/e radius; for the heat
+    kernel, 2*scale is the angular diffusion length. Both have full support.
 
     The three input velocities are projected through ``lmax``. Their
     central-level product is formed on an oversampled grid, filtered with H,
@@ -52,10 +53,10 @@ def calculate_les(latitude, longitude, radii, pressure, density, gravity,
     vectors = []
     for level in range(3):
         u, v, w = filter_velocity(lat, lon, *(value[level] for value in values),
-                                  scale, lmax=lmax, threads=threads)
+                                  scale, lmax=lmax, threads=threads, kernel=kernel)
         vectors.append(-v[..., None] * theta + u[..., None] * phi + w[..., None] * normal)
     tensor = filter_velocity_product(lat, lon, *(value[1] for value in values),
-                                     scale, lmax=lmax, threads=threads)
+                                     scale, lmax=lmax, threads=threads, kernel=kernel)
     vectors = np.stack(vectors)
     options = ({"shell_fields": partial(spectral_shell_fields, lmax=lmax, threads=threads)}
                if derivatives == "spectral" else {})
