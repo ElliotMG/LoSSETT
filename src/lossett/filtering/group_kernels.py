@@ -85,6 +85,219 @@ def heat_fiber_moments(mu, time, *, tolerance=1e-10, max_angles=32768):
     return tuple(component.reshape(original_shape) for component in result)
 
 
+def noncompact_les_fiber_moments(mu, angular_scale, *, kernel, cutoff_multiplier=None,
+                                 tolerance=1e-10, max_nodes=1024):
+    """Return H fiber moments for a Gaussian or heat endpoint profile.
+
+    The Gaussian 1/e angular radius and heat diffusion length are both
+    ``2 * angular_scale``. A cutoff clips the scalar endpoint profile at
+    the specified multiple of that radius and renormalizes it.
+    """
+    mu = np.asarray(mu, dtype=float)
+    if not np.all(np.isfinite(mu)) or np.any((mu < -1) | (mu > 1)):
+        raise ValueError("mu must be finite and between -1 and 1")
+    if kernel not in ("gaussian", "heat"):
+        raise ValueError("kernel must be 'gaussian' or 'heat'")
+    if not np.isfinite(angular_scale) or angular_scale <= 0:
+        raise ValueError("angular_scale must be positive and finite")
+    if cutoff_multiplier is not None and (
+        not np.isfinite(cutoff_multiplier) or cutoff_multiplier <= 0
+    ):
+        raise ValueError("cutoff multiplier must be positive and finite")
+    if not np.isfinite(tolerance) or tolerance <= 0 or max_nodes < 64:
+        raise ValueError("tolerance must be positive and max_nodes at least 64")
+    cutoff = (np.pi if cutoff_multiplier is None
+              else min(2 * angular_scale * cutoff_multiplier, np.pi))
+    if cutoff == 0 or np.cos(cutoff) == 1:
+        raise ValueError("cutoff is too small to resolve in floating-point angular coordinates")
+    lower = float(np.cos(cutoff)) if cutoff < np.pi else -1.
+    if kernel == "heat":
+        if cutoff == np.pi:
+            return heat_fiber_moments(mu, angular_scale**2, tolerance=tolerance)
+        return _truncated_heat_les_moments(mu, angular_scale**2, lower,
+                                           tolerance=tolerance, max_nodes=max_nodes)
+
+    flat = mu.ravel()
+    peak_edge = min(16 * angular_scale, cutoff)
+    previous = None
+    count = 32
+    while count <= max_nodes:
+        nodes, weights = np.polynomial.legendre.leggauss(count)
+
+        def integrals(x):
+            total = np.zeros_like(x)
+            weighted = np.zeros_like(x)
+            theta = np.arccos(x)
+            split = np.maximum(theta, peak_edge)
+            for start, stop in ((theta, split), (split, np.full_like(x, cutoff))):
+                width = np.maximum(stop - start, 0)
+                sample = start[:, None] + width[:, None] * (nodes[None, :] + 1) / 2
+                profile = np.exp(-(sample / (2 * angular_scale))**2) * np.sin(sample)
+                factor = width / 2
+                total += factor * (profile @ weights)
+                moment = 4 * np.cos(sample / 2)**2 - (1 + x[:, None])
+                weighted += factor * ((profile * moment) @ weights)
+            return total, weighted
+
+        normalization = 2 * np.pi * integrals(np.array([1.]))[0][0]
+        if not np.isfinite(normalization) or normalization <= 0:
+            raise ArithmeticError("Gaussian endpoint normalization could not be resolved")
+        current = np.zeros((3, flat.size))
+        active = np.flatnonzero(flat >= lower)
+        for start in range(0, len(active), 4096):
+            indices = active[start:start + 4096]
+            x = flat[indices]
+            integral, weighted = integrals(x)
+            scalar = np.exp(-(np.arccos(x) / (2 * angular_scale))**2) / normalization
+            current[0, indices] = scalar
+            valid = x > -1
+            denominator = 1 + x[valid]
+            h = scalar[valid] - integral[valid] / (normalization * denominator)
+            current[1, indices[valid]] = h
+            current[2, indices[valid]] = h - 3 * weighted[valid] / (normalization * denominator**2)
+        if previous is not None:
+            scale = max(float(np.max(np.abs(current), initial=0)), 1.)
+            if np.max(np.abs(current - previous), initial=0) <= tolerance * scale:
+                return tuple(component.reshape(mu.shape) for component in current)
+        previous = current
+        count *= 2
+    raise ValueError("Gaussian endpoint moments did not converge; increase max_nodes")
+
+
+@lru_cache(maxsize=32)
+def _heat_cutoff_normalization(time, lower, tolerance, max_nodes):
+    cutoff = float(np.arccos(lower))
+    peak_end = min(16 * np.sqrt(time), cutoff)
+    segments = [(0., peak_end)]
+    if peak_end < cutoff:
+        segments.append((peak_end, cutoff))
+    previous = None
+    count = 32
+    while count <= max_nodes:
+        nodes, weights = np.polynomial.legendre.leggauss(count)
+        mass = 0.
+        for start, end in segments:
+            theta = start + (end - start) * (nodes + 1) / 2
+            g = heat_fiber_moments(np.cos(theta), time, tolerance=tolerance)[0]
+            mass += np.pi * (end - start) * (weights @ (g * np.sin(theta)))
+        if not np.isfinite(mass) or mass <= 0:
+            raise ArithmeticError("heat endpoint normalization could not be resolved")
+        if previous is not None and abs(mass - previous) <= tolerance * mass:
+            return mass
+        previous = mass
+        count *= 2
+    raise ValueError("heat endpoint normalization did not converge; increase max_nodes")
+
+
+def _truncated_heat_les_moments(mu, time, lower, *, tolerance, max_nodes):
+    mass = _heat_cutoff_normalization(time, lower, tolerance, max_nodes)
+    gl, hl, kl = heat_fiber_moments(np.asarray(lower), time, tolerance=tolerance)
+    il = (1 + lower) * (gl - hl)
+    jl = (1 + lower)**2 * (hl - kl) / 3
+    flat = mu.ravel()
+    result = np.zeros((3, flat.size))
+    active = np.flatnonzero(flat >= lower)
+    if active.size:
+        x = flat[active]
+        g, h, k = heat_fiber_moments(x, time, tolerance=tolerance)
+        denominator = 1 + x
+        result[0, active] = g / mass
+        result[1, active] = (h + il / denominator) / mass
+        result[2, active] = (k + il / denominator
+                             + 3 * (jl + (lower - x) * il) / denominator**2) / mass
+    return tuple(component.reshape(mu.shape) for component in result)
+
+
+def noncompact_matched_scalar(mu, angular_scale, *, kernel, cutoff_multiplier=None,
+                              tolerance=1e-9, max_nodes=256):
+    """Scalar endpoint density of the exact spherical convolution G = H * H.
+
+    This direct spherical quadrature is intended for validation and small
+    endpoint arrays; it does not truncate a separate approximation for G.
+    """
+    mu = np.asarray(mu, dtype=float)
+    if not np.all(np.isfinite(mu)) or np.any((mu < -1) | (mu > 1)):
+        raise ValueError("mu must be finite and between -1 and 1")
+    if kernel not in ("gaussian", "heat"):
+        raise ValueError("kernel must be 'gaussian' or 'heat'")
+    if not np.isfinite(angular_scale) or angular_scale <= 0:
+        raise ValueError("angular_scale must be positive and finite")
+    if cutoff_multiplier is not None and (
+        not np.isfinite(cutoff_multiplier) or cutoff_multiplier <= 0
+    ):
+        raise ValueError("cutoff multiplier must be positive and finite")
+    if not np.isfinite(tolerance) or tolerance <= 0 or max_nodes < 64:
+        raise ValueError("tolerance must be positive and max_nodes at least 64")
+    cutoff = (np.pi if cutoff_multiplier is None
+              else min(2 * angular_scale * cutoff_multiplier, np.pi))
+    if cutoff == 0 or np.cos(cutoff) == 1:
+        raise ValueError("cutoff is too small to resolve in floating-point angular coordinates")
+    if kernel == "heat" and cutoff == np.pi:
+        return heat_fiber_moments(mu, 2 * angular_scale**2, tolerance=tolerance)[0]
+    if kernel == "gaussian":
+        amplitude = noncompact_les_fiber_moments(
+            np.array([1.]), angular_scale, kernel=kernel,
+            cutoff_multiplier=cutoff_multiplier, tolerance=tolerance,
+        )[0][0]
+
+        def profile(angle):
+            return amplitude * np.exp(-(angle / (2 * angular_scale))**2)
+    else:
+        time = angular_scale**2
+        mass = _heat_cutoff_normalization(time, np.cos(cutoff), tolerance, max_nodes)
+
+        def profile(angle):
+            return heat_fiber_moments(np.cos(angle), time, tolerance=tolerance)[0] / mass
+
+    def evaluate(theta, nodes, weights):
+        lower, upper = max(0., theta - cutoff), cutoff
+        if lower >= upper:
+            return 0.
+        width = 16 * angular_scale
+        boundaries = (abs(cutoff - theta), 2 * np.pi - cutoff - theta,
+                      np.pi - theta, width, theta - width, theta + width)
+        segments = sorted({lower, upper, *(point for point in boundaries if lower < point < upper)})
+        total = 0.
+        for left, right in zip(segments[:-1], segments[1:]):
+            alpha = left + (right - left) * np.sin(np.pi * nodes / 2)**2
+            jacobian = (right - left) * np.pi / 2 * np.sin(np.pi * nodes)
+            first = profile(alpha)
+            if theta == 0. or theta == np.pi:
+                second_angle = alpha if theta == 0. else np.pi - alpha
+                azimuth = np.pi * profile(second_angle)
+            else:
+                product = np.sin(alpha) * np.sin(theta)
+                if cutoff == np.pi:
+                    limit = np.full_like(alpha, np.pi)
+                else:
+                    fraction = (np.sin(cutoff / 2)**2 - np.sin((alpha - theta) / 2)**2) / product
+                    limit = 2 * np.arcsin(np.sqrt(np.clip(fraction, 0, 1)))
+                peak_end = np.minimum(limit, width / np.sqrt(product))
+                azimuth = np.zeros_like(alpha)
+                for start, end in ((np.zeros_like(limit), peak_end), (peak_end, limit)):
+                    phi = start[:, None] + (end - start)[:, None] * nodes[None, :]
+                    haversine = (np.sin((alpha[:, None] - theta) / 2)**2
+                                 + product[:, None] * np.sin(phi / 2)**2)
+                    separation = 2 * np.arcsin(np.sqrt(np.clip(haversine, 0, 1)))
+                    azimuth += (end - start) * (profile(separation) @ weights)
+            total += 2 * np.sum(weights * jacobian * np.sin(alpha) * first * azimuth)
+        return total
+
+    angles = np.arccos(mu.ravel())
+    previous = None
+    count = 32
+    while count <= max_nodes:
+        nodes, weights = np.polynomial.legendre.leggauss(count)
+        nodes, weights = (nodes + 1) / 2, weights / 2
+        peak = evaluate(0., nodes, weights)
+        current = np.array([evaluate(theta, nodes, weights) for theta in angles])
+        if previous is not None and np.max(np.abs(current - previous), initial=0) <= tolerance * max(peak, 1.):
+            return current.reshape(mu.shape)
+        previous = current
+        count *= 2
+    raise ValueError("matched spherical convolution did not converge; increase max_nodes")
+
+
 def mollifier_les_fiber_moments(mu, angular_scale, *, tolerance=1e-9, max_nodes=1024):
     """Return the moments of H with the standard-mollifier scalar endpoint kernel."""
     mu = np.asarray(mu, dtype=float)

@@ -1,0 +1,165 @@
+import numpy as np
+import pytest
+from scipy.integrate import quad
+
+from lossett.calc.harmonic_vector_filter import _gaussian_scalar_multipliers
+from lossett.filtering.group_kernels import (
+    heat_fiber_moments, noncompact_les_fiber_moments, noncompact_matched_scalar,
+)
+
+
+@pytest.mark.parametrize("kernel", ["gaussian", "heat"])
+@pytest.mark.parametrize("cutoff_multiplier", [None, 2.])
+def test_noncompact_les_moments_match_endpoint_quadrature(kernel, cutoff_multiplier):
+    scale = 0.4
+    cutoff = np.pi if cutoff_multiplier is None else min(2 * scale * cutoff_multiplier, np.pi)
+    lower = np.cos(cutoff)
+
+    def profile(mu):
+        if kernel == "gaussian":
+            return np.exp(-(np.arccos(np.clip(mu, -1, 1)) / (2 * scale))**2)
+        return float(heat_fiber_moments(np.asarray(mu), scale**2)[0])
+
+    normalization = 2 * np.pi * quad(profile, lower, 1, epsabs=1e-13)[0]
+    mu = np.array([-1., -0.5, 0.3, 0.9, 1.])
+    expected = np.zeros((3, len(mu)))
+    for i, x in enumerate(mu):
+        if x < lower:
+            continue
+        g = profile(x) / normalization
+        expected[0, i] = g
+        if x == -1:
+            continue
+        integral = quad(profile, lower, x, epsabs=1e-13)[0] / normalization
+        weighted = quad(lambda y: profile(y) * (1 + 2 * y - x), lower, x, epsabs=1e-13)[0] / normalization
+        h = g - integral / (1 + x)
+        expected[1, i] = h
+        expected[2, i] = h - 3 * weighted / (1 + x)**2
+    actual = noncompact_les_fiber_moments(mu, scale, kernel=kernel, cutoff_multiplier=cutoff_multiplier)
+    np.testing.assert_allclose(actual, expected, rtol=2e-10, atol=2e-11)
+
+
+@pytest.mark.parametrize("cutoff_multiplier", [0., -1., np.nan, np.inf])
+def test_noncompact_les_moments_reject_invalid_cutoff(cutoff_multiplier):
+    with pytest.raises(ValueError, match="cutoff"):
+        noncompact_les_fiber_moments(np.array([1.]), 0.4, kernel="gaussian",
+                                     cutoff_multiplier=cutoff_multiplier)
+
+
+def test_full_sphere_gaussian_moments_resolve_narrow_peak():
+    scale = 1e-4
+    normalization = 2 * np.pi * quad(
+        lambda theta: np.exp(-(theta / (2 * scale))**2) * np.sin(theta), 0, 24 * scale, epsabs=1e-20,
+    )[0]
+    mu = np.array([1., np.cos(2 * scale), np.cos(6 * scale), -1.])
+    g, h, k = noncompact_les_fiber_moments(mu, scale, kernel="gaussian")
+    np.testing.assert_allclose(g, np.exp(-(np.arccos(mu) / (2 * scale))**2) / normalization,
+                               rtol=2e-9, atol=1e-12)
+    assert np.isfinite(h).all() and np.isfinite(k).all()
+
+
+@pytest.mark.parametrize("scale", [0.02, 0.4])
+@pytest.mark.parametrize("cutoff_multiplier", [0.2, 2.])
+def test_truncated_heat_moments_are_consistent_at_endpoint_cutoff(scale, cutoff_multiplier):
+    edge = np.cos(2 * scale * cutoff_multiplier)
+    g, h, k = noncompact_les_fiber_moments(np.array([edge]), scale, kernel="heat",
+                                           cutoff_multiplier=cutoff_multiplier)
+    np.testing.assert_allclose(h, g, rtol=2e-12, atol=0)
+    np.testing.assert_allclose(k, g, rtol=2e-12, atol=0)
+
+
+def test_heat_cutoff_normalization_resolves_narrow_kernel():
+    mu = np.array([1.])
+    full = noncompact_les_fiber_moments(mu, 0.001, kernel="heat")
+    truncated = noncompact_les_fiber_moments(mu, 0.001, kernel="heat", cutoff_multiplier=1000.)
+    np.testing.assert_allclose(truncated, full, rtol=1e-8, atol=0)
+
+
+def test_truncated_heat_moments_near_antipodal_cutoff():
+    scale = 0.4
+    cutoff = np.pi - 0.001
+    lower = np.cos(cutoff)
+    mu = np.array([lower, -1 + 1e-6, -1 + 1e-5, -1 + 1e-4])
+
+    def profile(x):
+        return float(heat_fiber_moments(np.asarray(x), scale**2)[0])
+
+    mass = 2 * np.pi * quad(profile, lower, 1, epsabs=1e-13)[0]
+    expected = []
+    for x in mu:
+        g = profile(x) / mass
+        integral = quad(profile, lower, x, epsabs=1e-20)[0] / mass
+        weighted = quad(lambda y: profile(y) * (1 + 2 * y - x),
+                        lower, x, epsabs=1e-25)[0] / mass
+        h = g - integral / (1 + x)
+        expected.append([g, h, h - 3 * weighted / (1 + x)**2])
+    actual = noncompact_les_fiber_moments(
+        mu, scale, kernel="heat", cutoff_multiplier=cutoff / (2 * scale),
+    )
+    np.testing.assert_allclose(actual, np.array(expected).T, rtol=2e-8, atol=1e-13)
+
+
+@pytest.mark.parametrize("cutoff_multiplier", [None, 2.])
+def test_matched_gaussian_scalar_is_spherical_convolution(cutoff_multiplier):
+    scale, degree = 0.2, 4096
+    theta = np.array([0.05, 0.3, 0.8, 1.2, 1.55, 1.6, 2.])
+    response = _gaussian_scalar_multipliers(scale, degree, cutoff_multiplier=cutoff_multiplier)
+    coefficients = (2 * np.arange(degree + 1) + 1) * response**2 / (4 * np.pi)
+    expected = np.polynomial.legendre.legval(np.cos(theta), coefficients)
+    actual = noncompact_matched_scalar(np.cos(theta), scale, kernel="gaussian",
+                                       cutoff_multiplier=cutoff_multiplier)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=3e-9)
+    if cutoff_multiplier is not None:
+        assert actual[-1] == 0.
+
+
+def test_matched_heat_scalar_matches_exact_heat_semigroup():
+    mu = np.linspace(-1., 1., 9)
+    actual = noncompact_matched_scalar(mu, 0.4, kernel="heat")
+    expected = heat_fiber_moments(mu, 2 * 0.4**2)[0]
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-13)
+
+
+def test_matched_truncated_heat_scalar_matches_spectral_reference():
+    scale, cutoff, degree = 0.2, 2., 1024
+    nodes, weights = np.polynomial.legendre.leggauss(1200)
+    theta = scale * cutoff * (nodes + 1)
+    g = heat_fiber_moments(np.cos(theta), scale**2)[0]
+    weighted = weights * np.sin(theta) * g
+    response = weighted @ np.polynomial.legendre.legvander(np.cos(theta), degree)
+    response /= response[0]
+    coefficients = (2 * np.arange(degree + 1) + 1) * response**2 / (4 * np.pi)
+    angles = np.array([0.1, 0.3, 0.8, 1.2, 1.55, 2.])
+    expected = np.polynomial.legendre.legval(np.cos(angles), coefficients)
+    actual = noncompact_matched_scalar(np.cos(angles), scale, kernel="heat", cutoff_multiplier=cutoff)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-8)
+    assert actual[-1] == 0.
+
+
+@pytest.mark.parametrize("scale", [0.001, 0.00001])
+def test_matched_full_gaussian_approaches_planar_narrow_kernel(scale):
+    theta = np.array([0., 2 * scale, 6 * scale])
+    actual = noncompact_matched_scalar(np.cos(theta), scale, kernel="gaussian")
+    planar = np.exp(-theta**2 / (8 * scale**2)) / (8 * np.pi * scale**2)
+    np.testing.assert_allclose(actual, planar, rtol=1e-5, atol=0)
+
+
+def test_matched_full_gaussian_handles_antipodal_separation():
+    scale, degree = 0.7, 512
+    response = _gaussian_scalar_multipliers(scale, degree)
+    coefficients = (2 * np.arange(degree + 1) + 1) * response**2 / (4 * np.pi)
+    mu = np.array([-1., -0.999, -0.5, 0., 1.])
+    expected = np.polynomial.legendre.legval(mu, coefficients)
+    actual = noncompact_matched_scalar(mu, scale, kernel="gaussian")
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-9)
+
+
+def test_matched_truncated_gaussian_overlaps_at_antipode():
+    scale, cutoff, degree = 0.4, 2.5, 4096
+    response = _gaussian_scalar_multipliers(scale, degree, cutoff_multiplier=cutoff)
+    coefficients = (2 * np.arange(degree + 1) + 1) * response**2 / (4 * np.pi)
+    mu = np.cos(np.array([2., 2.8, np.pi]))
+    expected = np.polynomial.legendre.legval(mu, coefficients)
+    actual = noncompact_matched_scalar(mu, scale, kernel="gaussian", cutoff_multiplier=cutoff)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-8)
+    assert actual[-1] > 0
